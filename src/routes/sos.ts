@@ -12,6 +12,7 @@
  *
  * Logs name a submission by receiptId and reference only. The body is never logged.
  */
+
 import { performance } from 'node:perf_hooks';
 import type { FastifyBaseLogger, FastifyReply, FastifyRequest } from 'fastify';
 import { isBlocked } from '../abuse/blocks.js';
@@ -22,6 +23,7 @@ import type { AppContext } from '../context.js';
 import { phoneHash } from '../crypto.js';
 import type { Submission, SubmissionStatus } from '../db/types.js';
 import { attemptDelivery, type DeliveryOutcome, failIfPausedInline } from '../delivery/deliver.js';
+import { departmentField } from '../departments/registry.js';
 import { createRoutingConfig } from '../departments/route.js';
 import { ApiError, errors } from '../errors.js';
 import { METRICS } from '../metrics.js';
@@ -40,6 +42,9 @@ import { validateContent, validateStatic } from '../sos/validate.js';
 
 /** Retry-After for a 503 while the intake is unavailable: the app does not auto-retry anyway. */
 export const UNAVAILABLE_RETRY_AFTER_S = 60;
+
+/** Intake code stored on a real SOS when no real intake is configured (submissions.intake_code is required). */
+const REAL_INTAKE_FALLBACK_CODE = 'real';
 
 interface RequestState {
   /** Monotonic start, for the time budget and the latency histogram. */
@@ -166,7 +171,8 @@ export async function sosRoutes(app: PublicApp, ctx: AppContext): Promise<void> 
     }
 
     // Steps 9, 10, 11 (with 6 and 7 repeated under the intake lock).
-    // The legacy real code preserves the existing breaker bucket across upgrades.
+    // A real SOS is stored under the real intake's code (kept for old clients); its breaker counts per
+    // routed department (src/sos/limits.ts).
     const outcome = await persistSubmission(ctx, {
       userId: caller.userId,
       phone: caller.phone,
@@ -174,7 +180,11 @@ export async function sosRoutes(app: PublicApp, ctx: AppContext): Promise<void> 
       idempotencyKey,
       intake: demoIntake
         ? { code: demoIntake.code, demo: true }
-        : { code: ctx.intakes.all.find((i) => !i.demo)?.code ?? 'real', demo: false, routing },
+        : {
+            code: ctx.intakes.all.find((i) => !i.demo)?.code ?? REAL_INTAKE_FALLBACK_CODE,
+            demo: false,
+            routing,
+          },
       content,
       natureLabel: ctx.config.sosNatureText,
       ip: clientIp(req, ctx.config.clientIpHeader),
@@ -235,7 +245,7 @@ export async function sosRoutes(app: PublicApp, ctx: AppContext): Promise<void> 
     if (!row.is_demo)
       ctx.metrics.inc(METRICS.submissions, {
         outcome: 'replay',
-        ...(row.department_id === null ? {} : { department: row.department_id }),
+        ...departmentField(row.department_id),
       });
     return reply.code(httpStatusFor(row.status)).send(receiptFor(row));
   }
@@ -245,7 +255,7 @@ export async function sosRoutes(app: PublicApp, ctx: AppContext): Promise<void> 
     if (!demo)
       ctx.metrics.inc(METRICS.submissions, {
         outcome: 'conflict',
-        ...(open.department_id === null ? {} : { department: open.department_id }),
+        ...departmentField(open.department_id),
       });
     return openSubmissionError(open);
   }
@@ -296,7 +306,7 @@ export async function sosRoutes(app: PublicApp, ctx: AppContext): Promise<void> 
         if (status === 'queued' && !st.demo)
           ctx.metrics.inc(METRICS.submissions, {
             outcome: 'queued',
-            ...(row.department_id === null ? {} : { department: row.department_id }),
+            ...departmentField(row.department_id),
           });
         return reply.code(httpStatusFor(status)).send(receiptFor(row, status));
       }
@@ -307,7 +317,7 @@ export async function sosRoutes(app: PublicApp, ctx: AppContext): Promise<void> 
         if (!st.demo)
           ctx.metrics.inc(METRICS.submissions, {
             outcome: 'queued',
-            ...(row.department_id === null ? {} : { department: row.department_id }),
+            ...departmentField(row.department_id),
           });
         return reply.code(202).send(receiptFor(row, 'queued'));
     }

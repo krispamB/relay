@@ -9,6 +9,7 @@ import type { AppContext } from '../context.js';
 import type { CoreResult } from '../core/types.js';
 import type { Db } from '../db/index.js';
 import type { Submission, SubmissionStatus, SubmissionUpdate } from '../db/types.js';
+import { departmentField } from '../departments/registry.js';
 import { isPaused, pauseDelivery } from '../departments/state.js';
 import { safeError } from '../errors.js';
 import { bumpLiveVersion } from '../live/version.js';
@@ -164,7 +165,7 @@ function reportNotSent(ctx: AppContext, row: Submission, why: string): void {
   );
   ctx.metrics.inc(METRICS.submissions, {
     outcome: 'not_sent',
-    ...(row.department_id === null ? {} : { department: row.department_id }),
+    ...departmentField(row.department_id),
   });
 }
 
@@ -177,12 +178,12 @@ export async function reportExpired(ctx: AppContext, row: Submission): Promise<v
   if (row.is_demo) return;
   ctx.metrics.inc(METRICS.submissions, {
     outcome: 'failed',
-    ...(row.department_id === null ? {} : { department: row.department_id }),
+    ...departmentField(row.department_id),
   });
   await ctx.alerts.raise({
     severity: 'high',
     code: ALERT_CODES.submissionFailed,
-    ...(row.department_id === null ? {} : { department: row.department_id }),
+    ...departmentField(row.department_id),
     message: `SOS ${row.reference} was not delivered to Core within 30 minutes and has been marked failed`,
     reference: row.reference,
     receiptId: row.id,
@@ -384,14 +385,14 @@ async function afterCore(
     case 'ok':
       ctx.metrics.inc(METRICS.submissions, {
         outcome: 'received',
-        ...(row.department_id === null ? {} : { department: row.department_id }),
+        ...departmentField(row.department_id),
       });
       ctx.log.info({ ...ids, requestId: result.requestId }, 'SOS delivered to Core');
       return 'received';
     case 'rejected': {
       ctx.metrics.inc(METRICS.submissions, {
         outcome: 'failed',
-        ...(row.department_id === null ? {} : { department: row.department_id }),
+        ...departmentField(row.department_id),
       });
       ctx.log.error({ ...ids, httpStatus: result.httpStatus }, 'Core rejected SOS');
       // Only Core's field-policy list goes into the alert text: it names policy keys, never caller data.
@@ -401,7 +402,7 @@ async function afterCore(
       await ctx.alerts.raise({
         severity: 'high',
         code: ALERT_CODES.coreRejected,
-        ...(row.department_id === null ? {} : { department: row.department_id }),
+        ...departmentField(row.department_id),
         message: `Core rejected SOS ${row.reference} with HTTP ${result.httpStatus}${policy}; it will not be retried`,
         ...ids,
         always: true,

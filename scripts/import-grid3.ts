@@ -1,6 +1,10 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { type PolygonalGeoJson, polygonalProblem } from '../src/departments/definitions.js';
+import {
+  GRID3_STATE_CODE_PATTERN,
+  type PolygonalGeoJson,
+  polygonalProblem,
+} from '../src/departments/definitions.js';
 
 const source = new URL('../data/grid3/nga_state_boundaries_v2.geojson', import.meta.url);
 const target = new URL('../data/grid3/states.json', import.meta.url);
@@ -39,7 +43,8 @@ const { features } = JSON.parse(input.toString('utf8')) as {
 };
 const states = features.map(({ properties, geometry }) => {
   const { statecode: code, statename: name } = properties;
-  if (!/^[A-Z]{2}$/.test(code) || !name.trim()) throw new Error('Invalid GRID3 state code or name');
+  if (!GRID3_STATE_CODE_PATTERN.test(code) || !name.trim())
+    throw new Error('Invalid GRID3 state code or name');
   const problem = polygonalProblem(geometry);
   if (problem) throw new Error(`GRID3 state ${code}: ${problem}`);
   return { code, name, geometry: roundGeometry(geometry) };

@@ -10,11 +10,11 @@ import Fastify, {
   type RawServerDefault,
 } from 'fastify';
 import { sql } from 'kysely';
+import { sanitizeAppVersion } from './appVersion.js';
 import { authPlugin } from './auth/plugin.js';
 import { MINUTE } from './clock.js';
 import type { AppContext } from './context.js';
 import { ApiError, errors, safeError } from './errors.js';
-import { sanitizeAppVersion } from './live/snapshot.js';
 import type { LiveOptions } from './live/socket.js';
 import { METRICS } from './metrics.js';
 import { coverageRoutes } from './routes/coverage.js';
@@ -165,31 +165,17 @@ export async function buildPublicApp(ctx: AppContext, options: PublicAppOptions 
   });
 
   const ipLimiter = new WindowLimiter(ctx.config.limits.requestsPerIpPerMinute, MINUTE);
-  const sosRequestHits = new WeakMap<FastifyRequest, { ip: string; at: number }>();
-  app.addHook('onRequest', async (req) => {
+  app.addHook('onRequest', async (req, reply) => {
+    // Fastify's own "request completed" line then carries the app version (PRD §18.10).
+    req.log = req.log.child({ appVersion: sanitizeAppVersion(req.headers['x-app-version']) });
+    reply.log = req.log;
     if (req.url === '/healthz') return;
     const ip = clientIp(req, ctx.config.clientIpHeader);
-    const at = ctx.clock.now().getTime();
-    const retry = ipLimiter.hit(ip, at);
+    const retry = ipLimiter.hit(ip, ctx.clock.now().getTime());
     if (retry > 0) {
       ctx.metrics.inc(METRICS.rateLimited, { rule: 'requests_per_ip' });
       throw errors.rateLimited(retry);
     }
-    if (req.method === 'POST' && req.routeOptions.url === '/v1/sos') sosRequestHits.set(req, { ip, at });
-  });
-  app.addHook('onResponse', async (req, reply) => {
-    // Keep the request gate ahead of database work. Coverage refusals leave no hit in the quota.
-    const hit = sosRequestHits.get(req);
-    if (hit && reply.statusCode === 422) ipLimiter.refund(hit.ip, hit.at);
-    req.log.info(
-      {
-        method: req.method,
-        url: req.url,
-        statusCode: reply.statusCode,
-        appVersion: sanitizeAppVersion(req.headers['x-app-version']),
-      },
-      'request completed',
-    );
   });
 
   app.get('/healthz', { schema: { hide: true } }, async (_req, reply) => {

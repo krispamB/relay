@@ -28,10 +28,12 @@ import type { CallStateResult } from '../core/types.js';
 import { type Db, isUniqueViolation } from '../db/index.js';
 import { OPEN_STATUSES, type Submission, type SubmissionStatus, type SubmissionUpdate } from '../db/types.js';
 import type { Department } from '../departments/registry.js';
+import { departmentField } from '../departments/registry.js';
+import { isDepartmentActive } from '../departments/state.js';
 import { safeError } from '../errors.js';
 import { bumpLiveVersion } from '../live/version.js';
 import { isWatched, WATCHED_INTERVAL_MS } from '../live/watch.js';
-import { isDepartmentActive, pauseForAuth, safely } from './coreRead.js';
+import { pauseForAuth, safely } from './coreRead.js';
 import type { Job } from './runner.js';
 import { pollUnits } from './unitPoller.js';
 
@@ -618,7 +620,7 @@ async function applyCallState(ctx: AppContext, claimed: Row, result: CallStateRe
       await ctx.alerts.raise({
         severity: 'warning',
         code: ALERT_CODES.unknownCallState,
-        ...(applied.row.department_id === null ? {} : { department: applied.row.department_id }),
+        ...departmentField(applied.row.department_id),
         message: `Core reported ${shown} for SOS ${applied.row.reference}; its status stays ${applied.row.status}`,
         ...ids(applied.row),
       });

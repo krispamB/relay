@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { sanitizeAppVersion } from '../../src/appVersion.js';
 import { MINUTE } from '../../src/clock.js';
-import { buildSnapshot, type SnapshotInput, sanitizeAppVersion } from '../../src/live/snapshot.js';
+import { buildSnapshot, type SnapshotInput } from '../../src/live/snapshot.js';
 
 describe('sanitizeAppVersion', () => {
   it('accepts missing, empty, odd and long values without throwing', () => {

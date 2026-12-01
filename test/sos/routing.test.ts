@@ -200,7 +200,6 @@ it('refuses uncovered locations before SOS limits and emits only the aggregate c
     log,
     config: { fallbackEmergencyPhone: '999' },
     limits: {
-      requestsPerIpPerMinute: 2,
       sosPerUserPer24h: 1,
       sosPerPhonePer24h: 1,
       sosPerIpPerHour: 1,
@@ -231,7 +230,7 @@ it('refuses uncovered locations before SOS limits and emits only the aggregate c
     expect(logs).not.toContain(sensitive);
   }
 
-  // The earlier refusals left the quota open. Once it is filled, the coverage refusal still wins.
+  // The earlier refusals left the SOS quota open. Once it is filled, the coverage refusal still wins.
   expect((await d.send()).status).toBe(201);
   await closeAll(h, d.user.id);
   expect((await d.send(uncovered)).status).toBe(422);

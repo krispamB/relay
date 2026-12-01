@@ -54,7 +54,7 @@ export function loadGrid3ReferenceLayer(): Grid3ReferenceLayer {
 export async function syncGrid3States(trx: Db, layer: Grid3ReferenceLayer): Promise<void> {
   await sql`
     INSERT INTO grid3_states (code, name, dataset_version, geom)
-    SELECT code, name, ${layer.datasetVersion}, ST_Multi(ST_SetSRID(ST_GeomFromGeoJSON(geometry), 4326))
+    SELECT code, name, ${layer.datasetVersion}, ST_Multi(ST_CollectionExtract(ST_MakeValid(ST_SetSRID(ST_GeomFromGeoJSON(geometry), 4326)), 3))
     FROM jsonb_to_recordset(${JSON.stringify(layer.states)}::jsonb) AS state(code text, name text, geometry jsonb)
     ON CONFLICT (code) DO UPDATE
       SET name = excluded.name, dataset_version = excluded.dataset_version, geom = excluded.geom

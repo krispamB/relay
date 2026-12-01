@@ -12,6 +12,7 @@
  *
  * The audio is never logged: this file logs recording and receipt ids and the Core status only.
  */
+
 import { ALERT_CODES } from '../alerts.js';
 import { addMs, SECOND } from '../clock.js';
 import type { AppContext } from '../context.js';
@@ -19,10 +20,12 @@ import type { CoreClient } from '../core/types.js';
 import type { Db } from '../db/index.js';
 import { isFinalStatus, type Recording } from '../db/types.js';
 import { nextAttemptAt } from '../delivery/backoff.js';
+import { departmentField } from '../departments/registry.js';
+import { isDepartmentActive } from '../departments/state.js';
 import { safeError } from '../errors.js';
 import { bumpLiveVersion } from '../live/version.js';
 import { METRICS } from '../metrics.js';
-import { isDepartmentActive, pauseForAuth } from './coreRead.js';
+import { pauseForAuth } from './coreRead.js';
 import type { Job } from './runner.js';
 
 export const RECORDING_INTERVAL_MS = 1000;
@@ -128,7 +131,7 @@ async function attachOne(ctx: AppContext, recordingId: string): Promise<void> {
       receiptId: rec.submission_id,
       reference: sub.reference,
       seq: rec.seq,
-      ...(sub.department_id === null ? {} : { department: sub.department_id }),
+      ...departmentField(sub.department_id),
     };
     const demo = sub.is_demo;
 

@@ -36,7 +36,7 @@ export interface DepartmentDefinition {
   /** Must match a Core call type exactly (case-sensitive). */
   callTypeName: string;
   priorityId: number;
-  /** Override of MAX_MARGIN_M for routing (issue #9). Undefined = the default. */
+  /** Override of MAX_MARGIN_M for routing (PRD §18.4). Undefined = the default. */
   maxMarginM: number | undefined;
   /** Name of the env var holding this department's own alert webhook. */
   alertWebhookEnv: string | undefined;

@@ -115,3 +115,8 @@ export async function recordCheck(
     .where('department_id', '=', departmentId)
     .execute();
 }
+
+/** Whether the department is active: the Core jobs make no calls for a paused or inactive one. */
+export async function isDepartmentActive(db: Db, departmentId: string): Promise<boolean> {
+  return (await getDepartmentState(db, departmentId)).lifecycle === 'active';
+}

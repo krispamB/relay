@@ -49,3 +49,11 @@ export function createDepartmentRegistry(
     referenceLayerHash,
   );
 }
+
+/**
+ * The `department` field of a metric label set, alert or log line about a submission: none for a demo
+ * SOS, which has no department.
+ */
+export function departmentField(departmentId: string | null): { department?: string } {
+  return departmentId === null ? {} : { department: departmentId };
+}
