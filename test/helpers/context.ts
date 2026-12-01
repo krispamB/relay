@@ -4,6 +4,7 @@ import { RecordingAlerter } from '../../src/alerts.js';
 import { FakeClock } from '../../src/clock.js';
 import {
   type Config,
+  DEFAULT_CORE_HOST_MAX_IN_FLIGHT,
   DEFAULT_FALLBACK_EMERGENCY_PHONE,
   DEFAULT_LIMITS,
   DEFAULT_MAX_MARGIN_M,
@@ -108,6 +109,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     departmentsFile: '(test)',
     maxMarginM: DEFAULT_MAX_MARGIN_M,
     fallbackEmergencyPhone: DEFAULT_FALLBACK_EMERGENCY_PHONE,
+    coreHostMaxInFlight: DEFAULT_CORE_HOST_MAX_IN_FLIGHT,
     intakesFile: '(test)',
     intakesJson: undefined,
     phoneHashSecret: 'phone-hash-secret-for-tests-01234567890',

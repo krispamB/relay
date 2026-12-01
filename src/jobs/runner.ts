@@ -6,9 +6,14 @@ export interface Job {
   name: string;
   intervalMs: number;
   run(): Promise<void>;
+  /** Waits for work a pass started but did not wait for (graceful shutdown). */
+  drain?(): Promise<void>;
 }
 
-/** Runs each job in its own loop. stop() waits for in-flight passes to finish (graceful shutdown). */
+/**
+ * Runs each job in its own loop. stop() waits for in-flight passes, and then for what they left
+ * running, to finish (graceful shutdown).
+ */
 export function startJobs(jobs: Job[], log: Logger): { stop(): Promise<void> } {
   let stopping = false;
   const timers = new Map<string, NodeJS.Timeout>();
@@ -36,6 +41,7 @@ export function startJobs(jobs: Job[], log: Logger): { stop(): Promise<void> } {
       stopping = true;
       for (const t of timers.values()) clearTimeout(t);
       await Promise.allSettled([...inFlight]);
+      await Promise.allSettled(jobs.map((job) => job.drain?.()));
     },
   };
 }
