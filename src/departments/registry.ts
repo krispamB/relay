@@ -51,8 +51,8 @@ export function createDepartmentRegistry(
 }
 
 /**
- * Transitional default for the legacy intake, admin endpoints, and Core pollers. These serve the
- * first configured department until the per-department admin and polling work lands (#15, #16).
+ * Transitional default for the Core pollers. They serve the first configured department until the
+ * per-department polling work lands (#16).
  */
 export function soleDepartment(ctx: { departments: DepartmentRegistry }): Department {
   const department = ctx.departments.all[0];

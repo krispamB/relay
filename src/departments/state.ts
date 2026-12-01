@@ -30,6 +30,21 @@ export async function anyPaused(ctx: {
   return row !== undefined;
 }
 
+/** Whether any served department can take an SOS right now. */
+export async function anyAvailable(
+  ctx: { db: Db; departments: { all: readonly { id: string }[] } },
+  now: Date,
+): Promise<boolean> {
+  const ids = ctx.departments.all.map((d) => d.id);
+  if (ids.length === 0) return false;
+  const rows = await ctx.db
+    .selectFrom('department_state')
+    .selectAll()
+    .where('department_id', 'in', ids)
+    .execute();
+  return rows.some((row) => unavailableReason(row, now) === undefined);
+}
+
 export function isPaused(state: Pick<DepartmentStateRow, 'lifecycle'>): boolean {
   return state.lifecycle === 'paused';
 }
@@ -62,6 +77,16 @@ export async function pauseDelivery(
     .where('lifecycle', '=', 'active')
     .executeTakeFirst();
   return Number(res.numUpdatedRows) > 0;
+}
+
+/** Makes an inactive department active. Does nothing to an active or paused one. */
+export async function activateDepartment(db: Db, departmentId: string): Promise<void> {
+  await db
+    .updateTable('department_state')
+    .set({ lifecycle: 'active' })
+    .where('department_id', '=', departmentId)
+    .where('lifecycle', '=', 'inactive')
+    .execute();
 }
 
 /** Makes a paused department active again. Does nothing to an active or inactive one. */
