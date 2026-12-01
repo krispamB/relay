@@ -20,7 +20,6 @@ import {
   TEST_INTAKE_CODE,
   testDefinition,
   testGrid3Layer,
-  unusedCore,
 } from '../helpers/context.js';
 import {
   ADDRESS,
@@ -144,7 +143,7 @@ it('keeps a queued margin SOS with its owner and describes the margin in the Cor
 
 it('gives a newly defined department no SOS: out of coverage, or a neighbour within the margin', async () => {
   const west = scriptedCore(ok('west-call'));
-  const ctx = createTestContext({ departments: adjacentDepartments(west, unusedCore()) });
+  const ctx = createTestContext({ departments: adjacentDepartments(west, scriptedCore()) });
   // The test department is already active (resetDb); the boot sync sees east for the first time.
   await syncDepartments(
     ctx.db,

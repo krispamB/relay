@@ -77,7 +77,8 @@ export async function resumeDelivery(db: Db, departmentId: string): Promise<void
 export interface CheckResult {
   status: 'ok' | 'unhealthy';
   detail?: string;
-  required: { location: boolean; address: boolean; name: boolean };
+  /** What the field policy requires. Left as it was when the check did not get that far. */
+  required?: { location: boolean; address: boolean; name: boolean };
 }
 
 /** Records a completed startup / hourly check. A check that could not reach Core is not recorded here. */
@@ -94,9 +95,13 @@ export async function recordCheck(
       check_detail: result.detail ?? null,
       check_at: now,
       ...(result.status === 'ok' ? { check_ok_at: now } : {}),
-      required_location: result.required.location,
-      required_address: result.required.address,
-      required_name: result.required.name,
+      ...(result.required
+        ? {
+            required_location: result.required.location,
+            required_address: result.required.address,
+            required_name: result.required.name,
+          }
+        : {}),
     })
     .where('department_id', '=', departmentId)
     .execute();
