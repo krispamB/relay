@@ -84,6 +84,7 @@ interface Ids {
   receiptId: string;
   reference: string;
   seq: number;
+  department?: string;
 }
 
 /** Runs inside the claiming transaction: ends the recording as dropped and tells the live view. */
@@ -127,6 +128,7 @@ async function attachOne(ctx: AppContext, recordingId: string): Promise<void> {
       receiptId: rec.submission_id,
       reference: sub.reference,
       seq: rec.seq,
+      ...(sub.department_id === null ? {} : { department: sub.department_id }),
     };
     const demo = sub.is_demo;
 
@@ -258,6 +260,7 @@ async function afterCommit(ctx: AppContext, decision: Decision): Promise<void> {
         await ctx.alerts.raise({
           severity: 'high',
           code: ALERT_CODES.recordingRejected,
+          ...(ids.department ? { department: ids.department } : {}),
           message: `Core rejected the recording of SOS ${ids.reference} with HTTP ${decision.httpStatus}; it was dropped`,
           reference: ids.reference,
           receiptId: ids.receiptId,
@@ -270,6 +273,7 @@ async function afterCommit(ctx: AppContext, decision: Decision): Promise<void> {
         await ctx.alerts.raise({
           severity: 'warning',
           code: ALERT_CODES.recordingDropped,
+          ...(ids.department ? { department: ids.department } : {}),
           message: `Core refused the recording of SOS ${ids.reference} as "call closed" (HTTP 400, or 200 not_found) while the relay still saw the call as open; it was dropped`,
           reference: ids.reference,
           receiptId: ids.receiptId,
@@ -278,6 +282,7 @@ async function afterCommit(ctx: AppContext, decision: Decision): Promise<void> {
         await ctx.alerts.raise({
           severity: 'warning',
           code: ALERT_CODES.recordingDropped,
+          ...(ids.department ? { department: ids.department } : {}),
           message: `The recording of SOS ${ids.reference} could not be attached to the Core call after ${MAX_ATTACH_ATTEMPTS} attempts and was dropped`,
           reference: ids.reference,
           receiptId: ids.receiptId,

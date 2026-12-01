@@ -162,7 +162,10 @@ function reportNotSent(ctx: AppContext, row: Submission, why: string): void {
     { receiptId: row.id, reference: row.reference },
     `SOS not sent (${why}); marked failed and answered 503`,
   );
-  ctx.metrics.inc(METRICS.submissions, { outcome: 'not_sent' });
+  ctx.metrics.inc(METRICS.submissions, {
+    outcome: 'not_sent',
+    ...(row.department_id === null ? {} : { department: row.department_id }),
+  });
 }
 
 /** Alert and metric for a submission that hit the hard stop. Called after commit. */
@@ -172,10 +175,14 @@ export async function reportExpired(ctx: AppContext, row: Submission): Promise<v
     'submission expired undelivered',
   );
   if (row.is_demo) return;
-  ctx.metrics.inc(METRICS.submissions, { outcome: 'failed' });
+  ctx.metrics.inc(METRICS.submissions, {
+    outcome: 'failed',
+    ...(row.department_id === null ? {} : { department: row.department_id }),
+  });
   await ctx.alerts.raise({
     severity: 'high',
     code: ALERT_CODES.submissionFailed,
+    ...(row.department_id === null ? {} : { department: row.department_id }),
     message: `SOS ${row.reference} was not delivered to Core within 30 minutes and has been marked failed`,
     reference: row.reference,
     receiptId: row.id,
@@ -375,11 +382,17 @@ async function afterCore(
   const ids = { receiptId: row.id, reference: row.reference };
   switch (result.kind) {
     case 'ok':
-      ctx.metrics.inc(METRICS.submissions, { outcome: 'received' });
+      ctx.metrics.inc(METRICS.submissions, {
+        outcome: 'received',
+        ...(row.department_id === null ? {} : { department: row.department_id }),
+      });
       ctx.log.info({ ...ids, requestId: result.requestId }, 'SOS delivered to Core');
       return 'received';
     case 'rejected': {
-      ctx.metrics.inc(METRICS.submissions, { outcome: 'failed' });
+      ctx.metrics.inc(METRICS.submissions, {
+        outcome: 'failed',
+        ...(row.department_id === null ? {} : { department: row.department_id }),
+      });
       ctx.log.error({ ...ids, httpStatus: result.httpStatus }, 'Core rejected SOS');
       // Only Core's field-policy list goes into the alert text: it names policy keys, never caller data.
       const policy = /^Required call fields are missing: [A-Za-z0-9, ]{0,200}$/.test(result.message)
@@ -388,6 +401,7 @@ async function afterCore(
       await ctx.alerts.raise({
         severity: 'high',
         code: ALERT_CODES.coreRejected,
+        ...(row.department_id === null ? {} : { department: row.department_id }),
         message: `Core rejected SOS ${row.reference} with HTTP ${result.httpStatus}${policy}; it will not be retried`,
         ...ids,
         always: true,
@@ -407,10 +421,11 @@ async function afterCore(
         'Core refused the API key; delivery to the department paused',
       );
       if (flipped) {
-        ctx.metrics.set(METRICS.paused, 1);
+        ctx.metrics.set(METRICS.paused, 1, { department: row.department_id });
         await ctx.alerts.raise({
           severity: 'critical',
           code: ALERT_CODES.deliveryPaused,
+          department: row.department_id,
           message: `SOS delivery to department ${row.department_id} paused: Core returned ${result.httpStatus} on SaveCall`,
         });
       }

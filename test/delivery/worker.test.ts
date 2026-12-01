@@ -22,8 +22,8 @@ class GaugeMetrics implements Metrics {
   readonly gauges = new Map<string, number>();
   inc() {}
   observe() {}
-  set(name: MetricName, value: number, _labels?: Labels) {
-    this.gauges.set(name, value);
+  set(name: MetricName, value: number, labels?: Labels) {
+    this.gauges.set(`${name}:${labels?.department ?? ''}`, value);
   }
 }
 
@@ -176,14 +176,17 @@ describe('delivery worker', () => {
     const now = ctx.clock.now();
     await insertSubmission(ctx.db, new Date(now.getTime() - 100 * SECOND));
     await runDeliveryPass(ctx);
-    expect(metrics.gauges.get(METRICS.queueDepth)).toBe(1);
-    expect(metrics.gauges.get(METRICS.oldestQueuedAge)).toBe(100);
-    expect(metrics.gauges.get(METRICS.paused)).toBe(0);
+    expect(metrics.gauges.get(`${METRICS.queueDepth}:${TEST_DEPARTMENT_ID}`)).toBe(1);
+    expect(metrics.gauges.get(`${METRICS.oldestQueuedAge}:${TEST_DEPARTMENT_ID}`)).toBe(100);
+    expect(metrics.gauges.get(`${METRICS.paused}:${TEST_DEPARTMENT_ID}`)).toBe(0);
     expect(ctx.alerts.codes()).not.toContain(ALERT_CODES.queueBacklog);
 
     await insertSubmission(ctx.db, now);
     await runDeliveryPass(ctx);
-    expect(metrics.gauges.get(METRICS.queueDepth)).toBe(2);
+    expect(metrics.gauges.get(`${METRICS.queueDepth}:${TEST_DEPARTMENT_ID}`)).toBe(2);
+    expect(ctx.alerts.alerts.find((a) => a.code === ALERT_CODES.queueBacklog)?.department).toBe(
+      TEST_DEPARTMENT_ID,
+    );
     expect(ctx.alerts.alerts.find((a) => a.code === ALERT_CODES.queueBacklog)?.severity).toBe('warning');
   });
 

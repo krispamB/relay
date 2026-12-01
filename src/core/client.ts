@@ -8,7 +8,7 @@ import { performance } from 'node:perf_hooks';
 import { request } from 'undici';
 import { type Clock, systemClock } from '../clock.js';
 import type { Logger } from '../logger.js';
-import { METRICS, type Metrics } from '../metrics.js';
+import { type Labels, METRICS, type Metrics } from '../metrics.js';
 import type {
   CallPriority,
   CallStateResult,
@@ -212,6 +212,8 @@ export interface CoreClientConfig {
 export interface CoreClientDeps {
   log: Logger;
   metrics: Metrics;
+  /** Stable department id for bounded per-department Core metrics. */
+  department?: string;
   /** Only used to turn an HTTP-date Retry-After into seconds. */
   clock?: Clock;
 }
@@ -324,8 +326,9 @@ export function createCoreClient(cfg: CoreClientConfig, deps: CoreClientDeps): C
     if (result.kind === 'ok' && requestId !== undefined)
       result = { ...(result as CoreResult<T>), requestId } as CoreResult<T>;
 
-    deps.metrics.inc(METRICS.coreCalls, { endpoint, result: result.kind });
-    deps.metrics.observe(METRICS.coreLatency, seconds, { endpoint });
+    const departmentLabel: Labels = deps.department === undefined ? {} : { department: deps.department };
+    deps.metrics.inc(METRICS.coreCalls, { endpoint, result: result.kind, ...departmentLabel });
+    deps.metrics.observe(METRICS.coreLatency, seconds, { endpoint, ...departmentLabel });
     const fields = {
       ...logFields,
       endpoint,

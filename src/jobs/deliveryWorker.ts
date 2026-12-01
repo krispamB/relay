@@ -22,7 +22,6 @@ import {
   reportExpired,
 } from '../delivery/deliver.js';
 import type { Department } from '../departments/registry.js';
-import { anyPaused } from '../departments/state.js';
 import { safeError } from '../errors.js';
 import { METRICS } from '../metrics.js';
 import type { Job } from './runner.js';
@@ -102,6 +101,7 @@ async function remindPaused(ctx: AppContext): Promise<void> {
     await ctx.alerts.raise({
       severity: 'critical',
       code: ALERT_CODES.deliveryPaused,
+      department: p.department_id,
       message: `SOS delivery to department ${p.department_id} is paused${p.paused_reason ? `: ${p.paused_reason}` : ''}. Resume it through the admin API once the key is fixed.`,
     });
   }
@@ -194,25 +194,43 @@ async function runDemoLane(ctx: AppContext): Promise<void> {
 
 async function updateGauges(ctx: AppContext): Promise<void> {
   const now = ctx.clock.now();
-  const row = await ctx.db
+  const departmentIds = ctx.departments.all.map((d) => d.id);
+  if (departmentIds.length === 0) return;
+  const rows = await ctx.db
     .selectFrom('submissions')
-    .select([sql<string>`count(*)`.as('depth'), sql<Date | null>`min(accepted_at)`.as('oldest')])
+    .select([
+      'department_id',
+      sql<string>`count(*)`.as('depth'),
+      sql<Date | null>`min(accepted_at)`.as('oldest'),
+    ])
     .where('status', '=', 'queued')
     .where('is_demo', '=', false)
-    .executeTakeFirstOrThrow();
-  const depth = Number(row.depth);
-  const oldestAgeS = row.oldest ? Math.max(0, (now.getTime() - new Date(row.oldest).getTime()) / 1000) : 0;
-
-  ctx.metrics.set(METRICS.queueDepth, depth);
-  ctx.metrics.set(METRICS.oldestQueuedAge, oldestAgeS);
-  ctx.metrics.set(METRICS.paused, (await anyPaused(ctx)) ? 1 : 0);
-
+    .where('department_id', 'in', departmentIds)
+    .groupBy('department_id')
+    .execute();
+  const byDepartment = new Map(rows.map((row) => [row.department_id!, row]));
+  const pausedRows = await ctx.db
+    .selectFrom('department_state')
+    .select('department_id')
+    .where('department_id', 'in', departmentIds)
+    .where('lifecycle', '=', 'paused')
+    .execute();
+  const paused = new Set(pausedRows.map((row) => row.department_id));
   const { queueDepthWarn, oldestQueuedWarnS } = ctx.config.limits;
-  if (depth > queueDepthWarn || oldestAgeS > oldestQueuedWarnS) {
-    await ctx.alerts.raise({
-      severity: 'warning',
-      code: ALERT_CODES.queueBacklog,
-      message: `SOS delivery backlog: ${depth} queued, oldest ${Math.round(oldestAgeS)} s`,
-    });
+  for (const departmentId of departmentIds) {
+    const row = byDepartment.get(departmentId);
+    const depth = Number(row?.depth ?? 0);
+    const oldestAgeS = row?.oldest ? Math.max(0, (now.getTime() - new Date(row.oldest).getTime()) / 1000) : 0;
+    ctx.metrics.set(METRICS.queueDepth, depth, { department: departmentId });
+    ctx.metrics.set(METRICS.oldestQueuedAge, oldestAgeS, { department: departmentId });
+    ctx.metrics.set(METRICS.paused, paused.has(departmentId) ? 1 : 0, { department: departmentId });
+    if (depth > queueDepthWarn || oldestAgeS > oldestQueuedWarnS) {
+      await ctx.alerts.raise({
+        severity: 'warning',
+        code: ALERT_CODES.queueBacklog,
+        department: departmentId,
+        message: `SOS delivery backlog for department ${departmentId}: ${depth} queued, oldest ${Math.round(oldestAgeS)} s`,
+      });
+    }
   }
 }

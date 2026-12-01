@@ -436,7 +436,7 @@ Served on `ADMIN_PORT`, which is not exposed publicly. `Authorization: Bearer <A
 One central outbound webhook, `ALERT_WEBHOOK_URL`, which receives every alert. A department may name its own webhook (§18.7) and receives the alerts that concern it. Alerts about one department carry a `department` field, and de-duplication is per code and department. Body:
 ```json
 { "severity": "critical", "code": "delivery_paused", "text": "[critical] SOS delivery paused: Core returned 401",
-  "reference": null, "receiptId": null, "at": "2026-11-17T14:03:22Z" }
+  "reference": null, "receiptId": null, "department": "lagos", "at": "2026-11-17T14:03:22Z" }
 ```
 The `text` field makes the body usable by Slack and Discord webhooks as it is.
 
@@ -449,10 +449,10 @@ The `text` field makes the body usable by Slack and Discord webhooks as it is.
 - 3-second timeout, three tries, never on the SOS request path.
 - The same code is sent at most once per 15 minutes, except a failed submission, which always sends.
 - Every alert is also a log line, so nothing is lost if the webhook is down.
-- With no webhook configured, alerts are logged only, and startup logs a warning.
+- With no central webhook configured, alerts are logged and department alerts may still go to their configured department webhooks; startup logs a warning.
 
 ### 11.3 Metrics
-Metrics that concern a department carry a `department` label. `sos_out_of_coverage_total{grid3_state}` counts refused out-of-coverage SOS (§18.4). Counters for submissions by outcome, Core calls by endpoint and result, attestation results by platform, rate-limit refusals by rule. Histograms for Core latency and `POST /v1/sos` latency. Gauges for queue depth, oldest queued age and paused state.
+Metrics that concern a department carry a `department` label: submissions by outcome, Core calls by endpoint and result, Core latency, queue depth, oldest queued age and paused state. The department-scoped burst-breaker refusal carries both `rule` and `department`; other rate-limit refusals carry `rule`. `sos_out_of_coverage_total{grid3_state}` counts refused out-of-coverage SOS (§18.4). Other counters include attestation results by platform. The `POST /v1/sos` latency histogram is global.
 
 ---
 

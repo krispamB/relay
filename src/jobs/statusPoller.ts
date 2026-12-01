@@ -92,6 +92,7 @@ const ROW_COLUMNS = [
   'status',
   'is_demo',
   'core_call_id',
+  'department_id',
   'core_state',
   'user_id',
   'phone_hash',
@@ -617,6 +618,7 @@ async function applyCallState(ctx: AppContext, claimed: Row, result: CallStateRe
       await ctx.alerts.raise({
         severity: 'warning',
         code: ALERT_CODES.unknownCallState,
+        ...(applied.row.department_id === null ? {} : { department: applied.row.department_id }),
         message: `Core reported ${shown} for SOS ${applied.row.reference}; its status stays ${applied.row.status}`,
         ...ids(applied.row),
       });

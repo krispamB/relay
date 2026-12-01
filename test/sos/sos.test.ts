@@ -142,7 +142,9 @@ describe('responses (PRD §7.4, app PRD §7.1)', () => {
     const row = await getSubmission(h.ctx.db, res.body.receiptId);
     expect(row.status).toBe('queued');
     expect(row.next_attempt_at!.getTime() - h.ctx.clock.now().getTime()).toBe(delayMs);
-    expect(h.metrics.count(METRICS.submissions, { outcome: 'queued' })).toBe(1);
+    expect(h.metrics.count(METRICS.submissions, { outcome: 'queued', department: TEST_DEPARTMENT_ID })).toBe(
+      1,
+    );
   });
 
   it.each([401, 403])(
@@ -164,8 +166,12 @@ describe('responses (PRD §7.4, app PRD §7.1)', () => {
       expect(res.headers['retry-after']).toBe('60');
       expect((await getDepartmentState(h.ctx.db, TEST_DEPARTMENT_ID)).lifecycle).toBe('paused');
       expect(h.ctx.alerts.codes()).toEqual(['delivery_paused']);
-      expect(h.metrics.count(METRICS.submissions, { outcome: 'not_sent' })).toBe(1);
-      expect(h.metrics.count(METRICS.submissions, { outcome: 'queued' })).toBe(0);
+      expect(
+        h.metrics.count(METRICS.submissions, { outcome: 'not_sent', department: TEST_DEPARTMENT_ID }),
+      ).toBe(1);
+      expect(
+        h.metrics.count(METRICS.submissions, { outcome: 'queued', department: TEST_DEPARTMENT_ID }),
+      ).toBe(0);
 
       // The row: failed, never to be attempted again.
       const rows = await h.ctx.db.selectFrom('submissions').selectAll().execute();
@@ -295,7 +301,9 @@ describe('responses (PRD §7.4, app PRD §7.1)', () => {
       submittedAt: first.body.submittedAt,
     });
     expect(await submissionCount(h)).toBe(1);
-    expect(h.metrics.count(METRICS.submissions, { outcome: 'conflict' })).toBe(1);
+    expect(
+      h.metrics.count(METRICS.submissions, { outcome: 'conflict', department: TEST_DEPARTMENT_ID }),
+    ).toBe(1);
   });
 
   it('401 with the auth codes for a missing, malformed, expired or revoked access token', async () => {
@@ -443,7 +451,9 @@ describe('replays (PRD §7.4, §8.3, AC3)', () => {
     expect(again.body).toEqual(first.body);
     expect(core.calls).toHaveLength(1);
     expect(await submissionCount(h)).toBe(1);
-    expect(h.metrics.count(METRICS.submissions, { outcome: 'replay' })).toBe(1);
+    expect(h.metrics.count(METRICS.submissions, { outcome: 'replay', department: TEST_DEPARTMENT_ID })).toBe(
+      1,
+    );
   });
 
   it('returns the current state: 202 while queued, 201 once dispatched or closed', async () => {

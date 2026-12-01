@@ -36,6 +36,7 @@ function make(
   opts: {
     fetch?: ReturnType<typeof fakeFetch>;
     url?: string | undefined;
+    departmentUrls?: Record<string, string>;
     clock?: FakeClock;
     log?: pino.Logger;
   } = {},
@@ -47,6 +48,7 @@ function make(
     clock,
     log: opts.log ?? silentLogger(),
     webhookUrl: 'url' in opts ? opts.url : URL_SECRET,
+    departmentWebhookUrls: opts.departmentUrls,
     fetchImpl: f.fn,
     timeoutMs: 50,
     retryDelaysMs: [1, 1],
@@ -129,6 +131,38 @@ describe('webhook alerter', () => {
     await alerter.raise({ ...alert, code: 'other' });
     await alerter.flush();
     expect(f.calls).toHaveLength(2);
+  });
+
+  it('sends a department alert to central and only that department webhook', async () => {
+    const f = fakeFetch();
+    const { alerter } = make({
+      fetch: f,
+      departmentUrls: { a: 'https://hooks.test/a-secret', b: 'https://hooks.test/b-secret' },
+    });
+    await alerter.raise({ ...alert, department: 'a' });
+    await alerter.flush();
+
+    expect(f.calls.map((call) => call.url).sort()).toEqual(
+      [URL_SECRET, 'https://hooks.test/a-secret'].sort(),
+    );
+    expect(f.calls.every((call) => call.body.department === 'a')).toBe(true);
+  });
+
+  it('de-duplicates the same code independently for each department', async () => {
+    const f = fakeFetch();
+    const { alerter } = make({
+      fetch: f,
+      departmentUrls: { a: 'https://hooks.test/a', b: 'https://hooks.test/b' },
+    });
+    await alerter.raise({ ...alert, department: 'a' });
+    await alerter.raise({ ...alert, department: 'b' });
+    await alerter.raise({ ...alert, department: 'a' });
+    await alerter.flush();
+
+    expect(f.calls).toHaveLength(4);
+    expect(f.calls.map((call) => call.url).sort()).toEqual(
+      [URL_SECRET, 'https://hooks.test/a', URL_SECRET, 'https://hooks.test/b'].sort(),
+    );
   });
 
   it('always: true skips de-duplication', async () => {

@@ -29,10 +29,11 @@ export async function pauseForAuth(ctx: AppContext, departmentId: string, reason
     'Core refused the API key; delivery to the department paused',
   );
   if (flipped) {
-    ctx.metrics.set(METRICS.paused, 1);
+    ctx.metrics.set(METRICS.paused, 1, { department: departmentId });
     await ctx.alerts.raise({
       severity: 'critical',
       code: ALERT_CODES.deliveryPaused,
+      department: departmentId,
       message: `SOS delivery to department ${departmentId} paused: ${reason}`,
     });
   }
