@@ -13,6 +13,7 @@ import {
   resetDb,
   squareGeoJson,
   TEST_API_KEY,
+  TEST_DEPARTMENT_ID,
   testDb,
   testDefinitionInput,
 } from '../helpers/context.js';
@@ -63,6 +64,7 @@ async function stateIds(db: Db = testDb()): Promise<string[]> {
   const rows = await db
     .selectFrom('department_state')
     .select('department_id')
+    .where('department_id', '!=', TEST_DEPARTMENT_ID)
     .orderBy('department_id')
     .execute();
   return rows.map((r) => r.department_id);
