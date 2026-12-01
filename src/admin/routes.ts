@@ -9,7 +9,6 @@ import type { Block } from '../db/types.js';
 import type { Department } from '../departments/registry.js';
 import {
   activateDepartment,
-  anyPaused,
   getDepartmentState,
   isPaused,
   pauseDelivery,

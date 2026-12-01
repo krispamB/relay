@@ -14,22 +14,6 @@ export async function getDepartmentState(db: Db, departmentId: string): Promise<
     .executeTakeFirstOrThrow(() => new Error(`department_state has no row for department "${departmentId}"`));
 }
 
-/** Whether any served department is paused: the value of the sos_delivery_paused gauge. */
-export async function anyPaused(ctx: {
-  db: Db;
-  departments: { all: readonly { id: string }[] };
-}): Promise<boolean> {
-  const ids = ctx.departments.all.map((d) => d.id);
-  if (ids.length === 0) return false;
-  const row = await ctx.db
-    .selectFrom('department_state')
-    .select('department_id')
-    .where('department_id', 'in', ids)
-    .where('lifecycle', '=', 'paused')
-    .executeTakeFirst();
-  return row !== undefined;
-}
-
 /** Whether any served department can take an SOS right now. */
 export async function anyAvailable(
   ctx: { db: Db; departments: { all: readonly { id: string }[] } },
