@@ -303,7 +303,7 @@ All `EXPO_PUBLIC_*` values end up in the bundle and are treated as public. No se
 - [ ] AC13. A disabled intake (410) replaces the SOS button with the "not available" message.
 
 ### 12.3 App store review
-Reviewers will press the button. The review build or review notes must route them to a **demo intake code** that points at a test department, supplied as a deep link in the review notes. Production dispatchers must never receive a reviewer's SOS. This needs a demo intake configured on the relay before first submission.
+Reviewers will press the button. Give them a **demo account**: an ordinary account that an operator flags on the relay (`POST /admin/v1/users/:id/demo`, relay PRD §18.8), with its sign-in details in the review notes. Every SOS from a demo account goes to the relay's demo intake wherever the reviewer is, and never reaches a dispatcher. `GET /v1/me` returns `demo: true`; the app then skips the coverage check and shows a permanent "DEMO — no help will come" banner. The demo intake code no longer selects demo mode.
 
 ---
 
@@ -333,7 +333,7 @@ Reviewers will press the button. The review build or review notes must route the
 | R6 | Store rejection for an emergency-services app | Needs the disclaimer, a real department named as the service provider, and the demo intake (§12.3). Allow time for a rejection round. |
 | Q1 | **Relay contract: what is the per-request attestation bound to?** | Relay §7.4 asks for a fresh assertion on each SOS but doesn't say what it signs. Proposal: the SHA-256 of `Idempotency-Key` + request body, as the Play Integrity `requestHash` and the App Attest `clientDataHash`. Needs agreeing with the relay before M2. |
 | Q2 | **Relay contract: allowed values of `location.source`** | The relay example shows only `"gps"`. The app needs at least `gps`, `network` and `last_known`. |
-| Q3 | **Relay contract: demo intake** | §12.3 needs a test department and intake code on the production relay, or a reviewer build pointed at staging. |
+| Q3 | **Relay contract: demo intake** | Resolved: §12.3 uses an operator-flagged demo account on the production relay (relay PRD §18.8). |
 | Q4 | One app per department, or one app for all? | v1 assumes one default department per build, with the QR / deep link override. A multi-department picker is a later decision. Core will not pick the nearest department for the relay (§15.1). |
 | Q5 | App name, bundle id, and branding | Working name only. Store listings need the final name and the department's consent to be named. |
 | Q6 | Languages beyond English for the pilot | Strings are ready for translation; the list of languages is not decided. |
