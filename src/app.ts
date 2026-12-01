@@ -17,6 +17,7 @@ import { ApiError, errors, safeError } from './errors.js';
 import { sanitizeAppVersion } from './live/snapshot.js';
 import type { LiveOptions } from './live/socket.js';
 import { METRICS } from './metrics.js';
+import { coverageRoutes } from './routes/coverage.js';
 import { intakeRoutes } from './routes/intake.js';
 import { liveRoutes } from './routes/live.js';
 import { recordingRoutes } from './routes/recording.js';
@@ -208,6 +209,7 @@ export async function buildPublicApp(ctx: AppContext, options: PublicAppOptions 
     uiConfig: { docExpansion: 'list', deepLinking: true },
   });
 
+  await coverageRoutes(app, ctx);
   await intakeRoutes(app, ctx);
   await sosRoutes(app, ctx);
   await statusRoutes(app, ctx);

@@ -15,6 +15,151 @@
     "schemas": {}
   },
   "paths": {
+    "/v1/coverage": {
+      "get": {
+        "operationId": "getCoverage",
+        "summary": "The areas where an SOS can be taken, for the app to check on the phone.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "header",
+            "name": "if-none-match",
+            "required": false,
+            "description": "The ETag of the bundle the app holds."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "version",
+                    "generatedAt",
+                    "fallbackPhone",
+                    "departments"
+                  ],
+                  "properties": {
+                    "version": {
+                      "description": "Content hash. Also the ETag, in quotes.",
+                      "type": "string"
+                    },
+                    "generatedAt": {
+                      "format": "date-time",
+                      "description": "When the relay built this bundle. Not part of the version.",
+                      "type": "string"
+                    },
+                    "fallbackPhone": {
+                      "description": "The number to offer outside every covered area.",
+                      "type": "string"
+                    },
+                    "departments": {
+                      "description": "Active departments only, ordered by id.",
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "displayName",
+                          "emergencyPhone",
+                          "geometry"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "displayName": {
+                            "type": "string"
+                          },
+                          "emergencyPhone": {
+                            "type": "string"
+                          },
+                          "geometry": {
+                            "description": "GeoJSON MultiPolygon, simplified to about 150 m.",
+                            "type": "object",
+                            "required": [
+                              "type",
+                              "coordinates"
+                            ],
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "enum": [
+                                  "MultiPolygon"
+                                ]
+                              },
+                              "coordinates": {
+                                "type": "array",
+                                "items": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "array",
+                                    "items": {
+                                      "minItems": 2,
+                                      "maxItems": 2,
+                                      "description": "[longitude, latitude] in degrees (WGS 84).",
+                                      "type": "array",
+                                      "items": {
+                                        "type": "number"
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The bundle named by If-None-Match is current. No body."
+          },
+          "429": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "retryAfterSeconds": {
+                          "minimum": 1,
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/intake/{intakeCode}": {
       "get": {
         "operationId": "getIntake",
