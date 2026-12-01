@@ -11,6 +11,8 @@ export type LocationSource = 'gps' | 'network' | 'last_known';
 export type SubjectType = 'user' | 'phone';
 export type RecordingStatus = 'pending' | 'attached' | 'dropped';
 export type CheckStatus = 'unknown' | 'ok' | 'unhealthy';
+/** sos-relay-PRD.md §18.6: inactive → active ⇄ paused. */
+export type DepartmentLifecycle = 'inactive' | 'active' | 'paused';
 
 export const OPEN_STATUSES: readonly SubmissionStatus[] = ['queued', 'received', 'dispatched'];
 /** An SOS in one of these never changes again: no recording can be attached, the socket stream ends. */
@@ -27,6 +29,8 @@ export interface SubmissionsTable {
   user_id: string;
   idempotency_key: string;
   intake_code: string;
+  /** The department that handles the SOS, for life. Null for a demo SOS (migration 009). */
+  department_id: string | null;
   is_demo: ColumnType<boolean, boolean | undefined, boolean>;
   reference: string;
   status: SubmissionStatus;
@@ -94,20 +98,35 @@ export interface BlocksTable {
   expires_at: NullableTimestamp;
 }
 
-export interface RelayStateTable {
-  id: ColumnType<number, never, never>;
-  paused: boolean;
+/** One row per department ever defined (migration 009). See src/departments/state.ts. */
+export interface DepartmentStateTable {
+  department_id: string;
+  lifecycle: DepartmentLifecycle;
   paused_reason: string | null;
   paused_at: NullableTimestamp;
-  check_status: CheckStatus;
+  check_status: ColumnType<CheckStatus, CheckStatus | undefined, CheckStatus>;
   check_detail: string | null;
   check_at: NullableTimestamp;
   check_ok_at: NullableTimestamp;
-  required_location: boolean;
-  required_address: boolean;
-  required_name: boolean;
-  /** When the unit poll step may next call GetAllUnitStatuses. */
+  required_location: ColumnType<boolean, boolean | undefined, boolean>;
+  required_address: ColumnType<boolean, boolean | undefined, boolean>;
+  required_name: ColumnType<boolean, boolean | undefined, boolean>;
+  /** When the unit poll step may next call this department's GetAllUnitStatuses. */
   units_next_poll_at: NullableTimestamp;
+}
+
+/**
+ * The synced coverage of each defined department (src/departments/sync.ts). `geom` is a PostGIS
+ * geometry(MultiPolygon, 4326); read it through SQL functions, never as a column value.
+ */
+export interface DepartmentGeometriesTable {
+  department_id: string;
+  /** Where the geometry came from, e.g. `custom:departments/bayelsa.geojson`. */
+  source: string;
+  /** SHA-256 of the definition's geometry input: an unchanged definition is not rewritten. */
+  source_hash: string;
+  geom: ColumnType<unknown, never, never>;
+  synced_at: Timestamp;
 }
 
 export interface AlertLogTable {
@@ -208,7 +227,8 @@ export interface Database {
   submission_events: SubmissionEventsTable;
   strikes: StrikesTable;
   blocks: BlocksTable;
-  relay_state: RelayStateTable;
+  department_state: DepartmentStateTable;
+  department_geometries: DepartmentGeometriesTable;
   alert_log: AlertLogTable;
   users: UsersTable;
   token_families: TokenFamiliesTable;
@@ -223,7 +243,7 @@ export interface Database {
 export type Submission = Selectable<SubmissionsTable>;
 export type NewSubmission = Insertable<SubmissionsTable>;
 export type SubmissionUpdate = Updateable<SubmissionsTable>;
-export type RelayStateRow = Selectable<RelayStateTable>;
+export type DepartmentStateRow = Selectable<DepartmentStateTable>;
 export type Block = Selectable<BlocksTable>;
 export type User = Selectable<UsersTable>;
 export type Recording = Selectable<RecordingsTable>;

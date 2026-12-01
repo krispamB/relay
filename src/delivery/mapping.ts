@@ -5,16 +5,16 @@
  * One tap: the call's Name is fixed, its Nature is the relay's text stored with the submission
  * (SOS_NATURE_TEXT), ContactName is the account's full name and ContactInfo the account's phone.
  */
-import type { Config } from '../config.js';
 import type { SaveCallInput } from '../core/types.js';
 import type { Submission } from '../db/types.js';
+import type { DepartmentDefinition } from '../departments/definitions.js';
 
 export const PLACEHOLDER_ADDRESS = 'See map location';
 export const PLACEHOLDER_NAME = 'Unknown caller';
 /** The Name of every SOS call. */
 export const CALL_NAME = '[PUBLIC SOS] SOS';
 
-/** relay_state.required_address / required_name: Core's field policy requires the field. */
+/** department_state.required_address / required_name: Core's field policy requires the field. */
 export interface FieldPolicyFlags {
   requiredAddress: boolean;
   requiredName: boolean;
@@ -90,7 +90,7 @@ export function buildNote(sub: MappingSubmission): string {
 
 export function buildSaveCallInput(
   sub: MappingSubmission,
-  resgrid: Pick<Config['resgrid'], 'callTypeName' | 'priorityId'>,
+  department: Pick<DepartmentDefinition, 'callTypeName' | 'priorityId'>,
   policy: FieldPolicyFlags,
 ): SaveCallInput {
   const geolocation = formatGeolocation(sub.lat, sub.lon);
@@ -104,8 +104,8 @@ export function buildSaveCallInput(
   if (contactName === undefined && policy.requiredName) contactName = PLACEHOLDER_NAME;
 
   const input: SaveCallInput = {
-    Priority: resgrid.priorityId,
-    Type: text(resgrid.callTypeName),
+    Priority: department.priorityId,
+    Type: text(department.callTypeName),
     Name: CALL_NAME,
     Nature: sub.nature_label.trim(),
     Geolocation: geolocation,

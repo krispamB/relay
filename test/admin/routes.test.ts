@@ -3,16 +3,20 @@ import { buildAdminApp } from '../../src/admin/app.js';
 import { DAY } from '../../src/clock.js';
 import type { CoreClient } from '../../src/core/types.js';
 import { phoneHash } from '../../src/crypto.js';
+import { getDepartmentState, pauseDelivery } from '../../src/departments/state.js';
 import { createPromMetrics } from '../../src/metrics/prom.js';
 import { METRICS } from '../../src/metrics.js';
-import { getState, pauseDelivery } from '../../src/state.js';
 import { insertSubmission } from '../delivery/fixtures.js';
 import {
   closeTestDb,
   createTestContext,
   markHealthy,
   resetDb,
+  setTestDepartmentState,
+  TEST_DEPARTMENT_ID,
   testConfig,
+  testDefinition,
+  testDepartments,
   unusedCore,
 } from '../helpers/context.js';
 
@@ -66,7 +70,7 @@ describe('health', () => {
   it('reports the paused case', async () => {
     const { ctx, call } = await setup();
     await markHealthy(ctx);
-    await pauseDelivery(ctx.db, ctx.clock.now(), 'Core returned 401 on SaveCall');
+    await pauseDelivery(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), 'Core returned 401 on SaveCall');
     const body = (await call('GET', '/admin/v1/health')).json();
     expect(body.paused).toBe(true);
     expect(body.pausedReason).toBe('Core returned 401 on SaveCall');
@@ -77,15 +81,12 @@ describe('health', () => {
 
   it('reports the unhealthy case with required flags', async () => {
     const { ctx, call } = await setup();
-    await ctx.db
-      .updateTable('relay_state')
-      .set({
-        check_status: 'unhealthy',
-        check_detail: 'policy needs phone',
-        check_at: ctx.clock.now(),
-        required_name: true,
-      })
-      .execute();
+    await setTestDepartmentState(ctx.db, {
+      check_status: 'unhealthy',
+      check_detail: 'policy needs phone',
+      check_at: ctx.clock.now(),
+      required_name: true,
+    });
     const body = (await call('GET', '/admin/v1/health')).json();
     expect(body.available).toBe(false);
     expect(body.unavailableReason).toBe('unhealthy');
@@ -94,8 +95,8 @@ describe('health', () => {
   });
 
   it('reports the healthy case with queue figures and key expiry', async () => {
-    const config = testConfig({ resgrid: { ...testConfig().resgrid, apiKeyExpiresOn: '2026-12-17' } });
-    const { ctx, call } = await setup({ config });
+    const departments = testDepartments(unusedCore(), testDefinition({ apiKeyExpiresOn: '2026-12-17' }));
+    const { ctx, call } = await setup({ departments });
     await markHealthy(ctx);
     const t = ctx.clock.now();
     await insertSubmission(ctx.db, new Date(t.getTime() - 90_000));
@@ -128,7 +129,7 @@ describe('pause and resume', () => {
     const res = await call('POST', '/admin/v1/delivery/pause', { reason: 'maintenance' });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({ paused: true, pausedReason: 'Paused by an operator: maintenance' });
-    expect((await getState(ctx.db)).paused).toBe(true);
+    expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).lifecycle).toBe('paused');
     expect(ctx.alerts.codes()).toEqual(['delivery_paused']);
     expect(await metrics.render()).toContain('sos_delivery_paused 1');
     // second call, no body at all: already paused, no second alert
@@ -143,37 +144,37 @@ describe('pause and resume', () => {
     const res = await call('POST', '/admin/v1/delivery/pause');
     expect(res.statusCode).toBe(200);
     expect(res.json().pausedReason).toBe('Paused by an operator');
-    expect((await getState(ctx.db)).paused).toBe(true);
+    expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).lifecycle).toBe('paused');
   });
 
   it('resumes when Core accepts the key', async () => {
     const core = coreWith({ kind: 'ok', data: { requiredKeys: [] } });
     const { ctx, call } = await setup({ core });
-    await pauseDelivery(ctx.db, ctx.clock.now(), 'x');
+    await pauseDelivery(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), 'x');
     const res = await call('POST', '/admin/v1/delivery/resume');
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ paused: false, pausedReason: null, pausedAt: null });
-    expect((await getState(ctx.db)).paused).toBe(false);
+    expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).lifecycle).toBe('active');
   });
 
   it('stays paused with 409 when Core refuses the key', async () => {
     const core = coreWith({ kind: 'auth', httpStatus: 401 });
     const { ctx, call } = await setup({ core });
-    await pauseDelivery(ctx.db, ctx.clock.now(), 'x');
+    await pauseDelivery(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), 'x');
     const res = await call('POST', '/admin/v1/delivery/resume');
     expect(res.statusCode).toBe(409);
     expect(res.json().error.code).toBe('core_auth_failed');
-    expect((await getState(ctx.db)).paused).toBe(true);
+    expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).lifecycle).toBe('paused');
   });
 
   it('stays paused with 503 when Core is unreachable', async () => {
     const core = coreWith({ kind: 'retryable', reason: 'timeout' });
     const { ctx, call } = await setup({ core });
-    await pauseDelivery(ctx.db, ctx.clock.now(), 'x');
+    await pauseDelivery(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), 'x');
     const res = await call('POST', '/admin/v1/delivery/resume');
     expect(res.statusCode).toBe(503);
     expect(res.json().error.code).toBe('core_unreachable');
-    expect((await getState(ctx.db)).paused).toBe(true);
+    expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).lifecycle).toBe('paused');
   });
 
   it('resuming when not paused is a harmless 200 that does not call Core', async () => {

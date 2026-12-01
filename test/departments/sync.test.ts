@@ -1,0 +1,251 @@
+import { sql } from 'kysely';
+import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import type { Db } from '../../src/db/index.js';
+import {
+  DepartmentConfigError,
+  type DepartmentDefinition,
+  loadDepartmentsFile,
+  parseDepartments,
+} from '../../src/departments/definitions.js';
+import { INITIAL_LIFECYCLE, syncDepartments } from '../../src/departments/sync.js';
+import {
+  closeTestDb,
+  resetDb,
+  squareGeoJson,
+  TEST_API_KEY,
+  testDb,
+  testDefinitionInput,
+} from '../helpers/context.js';
+
+beforeEach(() => resetDb());
+afterAll(() => closeTestDb());
+
+const KEY_A = `rgk_alphaaaa_${'a'.repeat(43)}`;
+const KEY_B = `rgk_bravobbb_${'b'.repeat(43)}`;
+const env = { ALPHA_KEY: KEY_A, BRAVO_KEY: KEY_B };
+
+function defs(...overrides: Record<string, unknown>[]): DepartmentDefinition[] {
+  return parseDepartments(overrides.map((o) => testDefinitionInput(o)));
+}
+const alpha = (o: Record<string, unknown> = {}) => ({
+  id: 'alpha',
+  apiKeyEnv: 'ALPHA_KEY',
+  geometry: { geojson: squareGeoJson(5.0, 4.0) },
+  ...o,
+});
+const bravo = (o: Record<string, unknown> = {}) => ({
+  id: 'bravo',
+  apiKeyEnv: 'BRAVO_KEY',
+  geometry: { geojson: squareGeoJson(6.0, 4.0) },
+  ...o,
+});
+
+interface GeometryRow {
+  department_id: string;
+  source: string;
+  valid: boolean;
+  type: string;
+  srid: number;
+  area: number;
+  xmin: string;
+  synced_at: Date;
+}
+
+async function geometries(db: Db = testDb()): Promise<GeometryRow[]> {
+  const r = await sql<GeometryRow>`
+    SELECT department_id, source, ST_IsValid(geom) AS valid, GeometryType(geom) AS type,
+           ST_SRID(geom) AS srid, ST_Area(geom) AS area, xmin::text AS xmin, synced_at
+    FROM department_geometries ORDER BY department_id`.execute(db);
+  return r.rows;
+}
+
+async function stateIds(db: Db = testDb()): Promise<string[]> {
+  const rows = await db
+    .selectFrom('department_state')
+    .select('department_id')
+    .orderBy('department_id')
+    .execute();
+  return rows.map((r) => r.department_id);
+}
+
+async function failure(p: Promise<unknown>): Promise<DepartmentConfigError> {
+  const err = await p.then(
+    () => undefined,
+    (e: unknown) => e,
+  );
+  expect(err).toBeInstanceOf(DepartmentConfigError);
+  return err as DepartmentConfigError;
+}
+
+describe('syncDepartments', () => {
+  it('writes each definition as a valid MultiPolygon in WGS 84, with an active state row', async () => {
+    const res = await syncDepartments(testDb(), defs(alpha(), bravo()), env);
+    expect(res.written).toEqual(['alpha', 'bravo']);
+    expect(res.created).toEqual(['alpha', 'bravo']);
+    expect(res.repaired).toEqual([]);
+    expect(res.departments.map((d) => [d.definition.id, d.apiKey])).toEqual([
+      ['alpha', KEY_A],
+      ['bravo', KEY_B],
+    ]);
+    const rows = await geometries();
+    expect(rows).toMatchObject([
+      { department_id: 'alpha', source: 'custom:inline', valid: true, type: 'MULTIPOLYGON', srid: 4326 },
+      { department_id: 'bravo', valid: true, type: 'MULTIPOLYGON', srid: 4326 },
+    ]);
+    expect(rows[0]!.area).toBeCloseTo(0.01, 6);
+    const states = await testDb()
+      .selectFrom('department_state')
+      .select(['department_id', 'lifecycle'])
+      .where('department_id', 'in', ['alpha', 'bravo'])
+      .orderBy('department_id')
+      .execute();
+    expect(INITIAL_LIFECYCLE).toBe('active');
+    expect(states).toEqual([
+      { department_id: 'alpha', lifecycle: 'active' },
+      { department_id: 'bravo', lifecycle: 'active' },
+    ]);
+  });
+
+  it('is idempotent: unchanged definitions write nothing', async () => {
+    const d = defs(alpha(), bravo());
+    await syncDepartments(testDb(), d, env, { now: new Date('2026-01-01T00:00:00Z') });
+    const before = await geometries();
+    const again = await syncDepartments(testDb(), d, env, { now: new Date('2026-02-01T00:00:00Z') });
+    expect(again).toMatchObject({ written: [], removed: [], created: [], repaired: [] });
+    // Same row versions: not even a no-op update touched them.
+    expect(await geometries()).toEqual(before);
+  });
+
+  it('rewrites only the department whose geometry changed, and keeps its state', async () => {
+    await syncDepartments(testDb(), defs(alpha(), bravo()), env);
+    await testDb()
+      .updateTable('department_state')
+      .set({ lifecycle: 'paused', paused_reason: 'kept' })
+      .where('department_id', '=', 'alpha')
+      .execute();
+    const res = await syncDepartments(
+      testDb(),
+      defs(alpha({ geometry: { geojson: squareGeoJson(5.0, 4.0, 0.2) } }), bravo()),
+      env,
+    );
+    expect(res.written).toEqual(['alpha']);
+    expect(res.created).toEqual([]);
+    expect((await geometries())[0]!.area).toBeCloseTo(0.04, 6);
+    const s = await testDb()
+      .selectFrom('department_state')
+      .selectAll()
+      .where('department_id', '=', 'alpha')
+      .executeTakeFirstOrThrow();
+    expect(s).toMatchObject({ lifecycle: 'paused', paused_reason: 'kept' });
+  });
+
+  it('drops the geometry of a department no longer defined, keeping its state row', async () => {
+    await syncDepartments(testDb(), defs(alpha(), bravo()), env);
+    const res = await syncDepartments(testDb(), defs(alpha()), env);
+    expect(res.removed).toEqual(['bravo']);
+    expect((await geometries()).map((g) => g.department_id)).toEqual(['alpha']);
+    expect(await stateIds()).toContain('bravo');
+  });
+
+  it('two syncs at once do not conflict: each department is written exactly once', async () => {
+    const d = defs(alpha(), bravo());
+    const [a, b] = await Promise.all([syncDepartments(testDb(), d, env), syncDepartments(testDb(), d, env)]);
+    expect([...a.written, ...b.written].sort()).toEqual(['alpha', 'bravo']);
+    expect([...a.created, ...b.created].sort()).toEqual(['alpha', 'bravo']);
+    expect((await geometries()).map((g) => g.department_id)).toEqual(['alpha', 'bravo']);
+  });
+
+  it('repairs an invalid but repairable geometry (a bow tie) and reports it', async () => {
+    const bowTie = {
+      type: 'Polygon',
+      coordinates: [
+        [
+          [5.0, 4.0],
+          [5.1, 4.1],
+          [5.1, 4.0],
+          [5.0, 4.1],
+          [5.0, 4.0],
+        ],
+      ],
+    };
+    const warnings: unknown[] = [];
+    const log = { warn: (obj: unknown) => warnings.push(obj), info: () => {} } as never;
+    const res = await syncDepartments(testDb(), defs(alpha({ geometry: { geojson: bowTie } })), env, { log });
+    expect(res.repaired).toEqual([{ id: 'alpha', reason: expect.stringContaining('Self-intersection') }]);
+    expect(warnings).toEqual([{ department: 'alpha', reason: expect.stringContaining('Self-intersection') }]);
+    const [row] = await geometries();
+    expect(row).toMatchObject({ valid: true, type: 'MULTIPOLYGON' });
+    expect(row!.area).toBeCloseTo(0.005, 6);
+  });
+
+  it('refuses geometry that cannot be repaired, naming the department, and writes nothing', async () => {
+    const flat = {
+      type: 'Polygon',
+      coordinates: [
+        [
+          [5.0, 4.0],
+          [5.1, 4.0],
+          [5.2, 4.0],
+          [5.0, 4.0],
+        ],
+      ],
+    };
+    const err = await failure(
+      syncDepartments(testDb(), defs(alpha({ geometry: { geojson: flat } }), bravo()), env),
+    );
+    expect(err.message).toContain('department "alpha": geometry is invalid and cannot be repaired');
+    expect(await geometries()).toEqual([]);
+    expect(await stateIds()).not.toContain('bravo');
+  });
+
+  it('refuses a ring PostGIS cannot even build', async () => {
+    const tooShort = {
+      type: 'Polygon',
+      coordinates: [
+        [
+          [5.0, 4.0],
+          [5.1, 4.0],
+          [5.0, 4.0],
+        ],
+      ],
+    };
+    const err = await failure(
+      syncDepartments(testDb(), defs(alpha({ geometry: { geojson: tooShort } })), env),
+    );
+    expect(err.problems).toEqual([
+      expect.stringMatching(/^department "alpha": geometry is invalid and cannot be repaired/),
+    ]);
+  });
+
+  it('refuses a missing API key env var before touching the database', async () => {
+    const err = await failure(syncDepartments(testDb(), defs(alpha(), bravo()), { ALPHA_KEY: KEY_A }));
+    expect(err.problems).toEqual(['department "bravo": the API key env var BRAVO_KEY is not set']);
+    expect(err.message).toContain('BRAVO_KEY is not set');
+    expect(await geometries()).toEqual([]);
+  });
+
+  it('refuses a malformed API key, without echoing it', async () => {
+    const err = await failure(syncDepartments(testDb(), defs(alpha()), { ALPHA_KEY: 'not-a-key' }));
+    expect(err.message).toContain('ALPHA_KEY must start with "rgk_"');
+    expect(err.message).not.toContain('not-a-key');
+  });
+
+  it('reads a named alert webhook env var, and refuses it when unset', async () => {
+    const d = defs(alpha({ alertWebhookEnv: 'ALPHA_HOOK' }));
+    const err = await failure(syncDepartments(testDb(), d, env));
+    expect(err.message).toContain('ALPHA_HOOK is not set');
+    const ok = await syncDepartments(testDb(), d, { ...env, ALPHA_HOOK: 'https://hooks.example/alpha' });
+    expect(ok.departments[0]!.alertWebhookUrl).toBe('https://hooks.example/alpha');
+  });
+});
+
+describe('the repo definitions', () => {
+  it.each(['departments.json', 'departments.local.json'])('%s loads and syncs', async (file) => {
+    const d = loadDepartmentsFile(file);
+    expect(d.map((x) => x.id)).toEqual(['bayelsa']);
+    expect(d[0]!.geometry.tag).toBe('custom:departments/bayelsa.geojson');
+    const res = await syncDepartments(testDb(), d, { BAYELSA_CORE_API_KEY: TEST_API_KEY });
+    expect(res.repaired).toEqual([]);
+    expect(await geometries()).toMatchObject([{ department_id: 'bayelsa', valid: true }]);
+  });
+});

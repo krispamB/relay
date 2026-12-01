@@ -21,7 +21,6 @@ import {
   resetDb,
   TEST_INTAKE_CODE,
   type TestContext,
-  testConfig,
 } from '../helpers/context.js';
 import { type Harness, harness, postSos, sosBody } from '../sos/helpers.js';
 
@@ -45,13 +44,11 @@ afterAll(async () => {
 beforeEach(async () => {
   mock.control.reset();
   await resetDb();
-  const base = testConfig();
   h = await harness({
     core: createCoreClient(
       { apiBase: mock.url, apiKey: DEFAULT_API_KEY },
       { log: silentLogger(), metrics: new NoopMetrics() },
     ),
-    config: { resgrid: { ...base.resgrid, apiBase: mock.url, apiKey: DEFAULT_API_KEY } },
   });
 });
 

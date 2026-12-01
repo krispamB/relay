@@ -1,7 +1,7 @@
 /**
  * The unit poll step of the status poller (docs/live-sos-plan.md §5.1, D11, D12, D13).
  *
- * Runs only while at least one watched SOS is `dispatched` and `relay_state.units_next_poll_at` has
+ * Runs only while at least one watched SOS is `dispatched` and `department_state.units_next_poll_at` has
  * passed. The step is claimed under an advisory lock by moving `units_next_poll_at` forward by
  * UNIT_POLL_INTERVAL_S before Core is called, so two instances never call GetAllUnitStatuses within
  * one interval. One call covers every SOS in the department.
@@ -21,6 +21,7 @@ import { addMs, HOUR, SECOND } from '../clock.js';
 import type { AppContext } from '../context.js';
 import type { CoreUnitStatus } from '../core/types.js';
 import type { Db } from '../db/index.js';
+import { soleDepartment } from '../departments/registry.js';
 import { unitKey, unitsForCall } from '../live/units.js';
 import { bumpLiveVersion } from '../live/version.js';
 import { pauseForAuth, safely } from './coreRead.js';
@@ -66,18 +67,19 @@ async function claim(ctx: AppContext): Promise<boolean> {
   return ctx.db.transaction().execute(async (trx) => {
     await sql`SELECT pg_advisory_xact_lock(${UNITS_CLAIM_LOCK}::bigint)`.execute(trx);
     const now = ctx.clock.now();
+    const departmentId = soleDepartment(ctx).id;
     const state = await trx
-      .selectFrom('relay_state')
+      .selectFrom('department_state')
       .select('units_next_poll_at')
-      .where('id', '=', 1)
+      .where('department_id', '=', departmentId)
       .executeTakeFirstOrThrow();
     if (state.units_next_poll_at !== null && state.units_next_poll_at > now) return false;
     const any = await watchedDispatched(trx, now).select('id').limit(1).executeTakeFirst();
     if (!any) return false;
     await trx
-      .updateTable('relay_state')
+      .updateTable('department_state')
       .set({ units_next_poll_at: addMs(now, ctx.config.unitPollIntervalS * SECOND) })
-      .where('id', '=', 1)
+      .where('department_id', '=', departmentId)
       .execute();
     return true;
   });
@@ -151,7 +153,7 @@ async function applyUnits(ctx: AppContext, submissionId: string, units: CoreUnit
 export async function pollUnits(ctx: AppContext, pass: { stop: boolean }): Promise<void> {
   if (!(await claim(ctx))) return;
 
-  const res = await safely(ctx, () => ctx.core.getAllUnitStatuses());
+  const res = await safely(ctx, () => soleDepartment(ctx).core.getAllUnitStatuses());
   if (res.kind === 'auth') {
     await pauseForAuth(ctx, `Core returned ${res.httpStatus} on GetAllUnitStatuses`);
     pass.stop = true;

@@ -1,4 +1,4 @@
-import { sql } from 'kysely';
+import { sql, type Updateable } from 'kysely';
 import { inject } from 'vitest';
 import { RecordingAlerter } from '../../src/alerts.js';
 import { FakeClock } from '../../src/clock.js';
@@ -6,12 +6,64 @@ import { type Config, DEFAULT_LIMITS, DEFAULT_SOS_NATURE_TEXT } from '../../src/
 import type { AppContext } from '../../src/context.js';
 import type { CoreClient } from '../../src/core/types.js';
 import { createDb, type Db } from '../../src/db/index.js';
+import type { DepartmentStateTable } from '../../src/db/types.js';
+import { type DepartmentDefinition, parseDepartments } from '../../src/departments/definitions.js';
+import { DepartmentRegistry } from '../../src/departments/registry.js';
 import { type Intakes, parseIntakes } from '../../src/intakes.js';
 import { silentLogger } from '../../src/logger.js';
 import { NoopMetrics } from '../../src/metrics.js';
 
 export const TEST_INTAKE_CODE = 'TEST-DEPT';
 export const DEMO_INTAKE_CODE = 'DEMO-DEPT';
+
+/** The one department of a test context. resetDb gives it an active department_state row. */
+export const TEST_DEPARTMENT_ID = 'test-dept';
+export const TEST_API_KEY_ENV = 'TEST_DEPT_API_KEY';
+export const TEST_API_KEY = `rgk_testtest_${'s'.repeat(43)}`;
+
+/** A small synthetic square, about 11 km a side. */
+export function squareGeoJson(lon: number, lat: number, size = 0.1) {
+  return {
+    type: 'Polygon' as const,
+    coordinates: [
+      [
+        [lon, lat],
+        [lon + size, lat],
+        [lon + size, lat + size],
+        [lon, lat + size],
+        [lon, lat],
+      ],
+    ],
+  };
+}
+
+/** A definition as departments.json would hold it, geometry inline. */
+export function testDefinitionInput(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: TEST_DEPARTMENT_ID,
+    displayName: 'Test Fire Service',
+    emergencyPhone: '112',
+    coreBaseUrl: 'http://127.0.0.1:1',
+    apiKeyEnv: TEST_API_KEY_ENV,
+    apiKeyExpiresOn: '2028-01-01',
+    callTypeName: 'Public SOS',
+    priorityId: 3,
+    geometry: { geojson: squareGeoJson(6.0, 4.5) },
+    ...overrides,
+  };
+}
+
+export function testDefinition(overrides: Record<string, unknown> = {}): DepartmentDefinition {
+  return parseDepartments([testDefinitionInput(overrides)])[0]!;
+}
+
+/** The test department, served by `core`. */
+export function testDepartments(
+  core: CoreClient = unusedCore(),
+  definition: DepartmentDefinition = testDefinition(),
+): DepartmentRegistry {
+  return new DepartmentRegistry([{ id: definition.id, definition, core }]);
+}
 
 export function testIntakes(): Intakes {
   return parseIntakes([
@@ -44,13 +96,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     runJobs: false,
     logLevel: 'silent',
     clientIpHeader: 'x-real-ip',
-    resgrid: {
-      apiBase: 'http://127.0.0.1:1',
-      apiKey: `rgk_testtest_${'s'.repeat(43)}`,
-      apiKeyExpiresOn: '2028-01-01',
-      callTypeName: 'Public SOS',
-      priorityId: 3,
-    },
+    departmentsFile: '(test)',
     intakesFile: '(test)',
     intakesJson: undefined,
     phoneHashSecret: 'phone-hash-secret-for-tests-01234567890',
@@ -102,36 +148,63 @@ export async function closeTestDb(): Promise<void> {
   sharedDb = undefined;
 }
 
-/** Empties every table and restores the single relay_state row. Call in beforeEach. */
+/** Empties every table and gives the test department a fresh, active state row. Call in beforeEach. */
 export async function resetDb(db: Db = testDb()): Promise<void> {
-  await sql`TRUNCATE submission_units, recordings, signin_attempts, signup_phone_attempts, signup_idempotency, refresh_tokens, token_families, users, submission_events, submissions, strikes, blocks, alert_log, relay_state RESTART IDENTITY CASCADE`.execute(
+  await sql`TRUNCATE submission_units, recordings, signin_attempts, signup_phone_attempts, signup_idempotency, refresh_tokens, token_families, users, submission_events, submissions, strikes, blocks, alert_log, department_state, department_geometries RESTART IDENTITY CASCADE`.execute(
     db,
   );
-  await sql`INSERT INTO relay_state (id) VALUES (1)`.execute(db);
+  await db
+    .insertInto('department_state')
+    .values({ department_id: TEST_DEPARTMENT_ID, lifecycle: 'active' })
+    .execute();
+}
+
+/** Changes the test department's state row (pause, check results, field policy). */
+export async function setTestDepartmentState(
+  db: Db,
+  values: Updateable<DepartmentStateTable>,
+): Promise<void> {
+  await db
+    .updateTable('department_state')
+    .set(values)
+    .where('department_id', '=', TEST_DEPARTMENT_ID)
+    .execute();
 }
 
 /** Marks the startup check as passed "now", so the real intake is available (PRD §6.4). */
 export async function markHealthy(ctx: Pick<AppContext, 'db' | 'clock'>): Promise<void> {
   const now = ctx.clock.now();
   await ctx.db
-    .updateTable('relay_state')
+    .updateTable('department_state')
     .set({ check_status: 'ok', check_at: now, check_ok_at: now })
-    .where('id', '=', 1)
+    .where('department_id', '=', TEST_DEPARTMENT_ID)
     .execute();
 }
 
-export function createTestContext(overrides: Partial<AppContext> & { config?: Config } = {}): TestContext {
-  const clock = (overrides.clock as FakeClock | undefined) ?? new FakeClock();
-  const alerts = (overrides.alerts as RecordingAlerter | undefined) ?? new RecordingAlerter();
+/**
+ * A context with fakes. `core` is the test department's Core client (default: one that fails the
+ * test if called); pass `departments` instead for anything else.
+ */
+export function createTestContext(
+  overrides: Partial<AppContext> & { config?: Config; core?: CoreClient } = {},
+): TestContext {
+  const { core, ...rest } = overrides;
+  const clock = (rest.clock as FakeClock | undefined) ?? new FakeClock();
+  const alerts = (rest.alerts as RecordingAlerter | undefined) ?? new RecordingAlerter();
   return {
     config: testConfig(),
     db: testDb(),
     log: silentLogger(),
     intakes: testIntakes(),
-    core: unusedCore(),
+    departments: testDepartments(core),
     metrics: new NoopMetrics(),
-    ...overrides,
+    ...rest,
     clock,
     alerts,
   };
+}
+
+/** Swaps the test department's Core client. */
+export function setTestCore(ctx: AppContext, core: CoreClient, definition?: DepartmentDefinition): void {
+  ctx.departments = testDepartments(core, definition ?? ctx.departments.get(TEST_DEPARTMENT_ID)?.definition);
 }

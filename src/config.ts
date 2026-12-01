@@ -24,14 +24,11 @@ export interface Config {
   runJobs: boolean;
   logLevel: string;
   clientIpHeader: string | undefined;
-  resgrid: {
-    apiBase: string;
-    apiKey: string;
-    /** YYYY-MM-DD */
-    apiKeyExpiresOn: string;
-    callTypeName: string;
-    priorityId: number;
-  };
+  /**
+   * Path to the department definitions (sos-relay-PRD.md §18.2; src/departments/definitions.ts).
+   * Default `departments.json`, which the image carries. Each department's Core settings live there.
+   */
+  departmentsFile: string;
   /** Path to the intakes JSON file. One of intakesFile / intakesJson is set. */
   intakesFile: string | undefined;
   /** The intakes JSON inline, for platforms without a writable file system (Railway). */
@@ -134,25 +131,6 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 
   const nodeEnv = get('NODE_ENV') ?? 'development';
 
-  const apiBase = req('RESGRID_API_BASE').replace(/\/+$/, '');
-  if (apiBase && !/^https?:\/\//.test(apiBase)) problems.push('RESGRID_API_BASE must be an http(s) URL');
-
-  const apiKey = req('RESGRID_API_KEY');
-  if (apiKey && (!apiKey.startsWith('rgk_') || apiKey.length < 40 || apiKey.length > 100)) {
-    problems.push('RESGRID_API_KEY must start with "rgk_" and be 40 to 100 characters');
-  }
-
-  const apiKeyExpiresOn = req('RESGRID_API_KEY_EXPIRES_ON');
-  if (apiKeyExpiresOn && !/^\d{4}-\d{2}-\d{2}$/.test(apiKeyExpiresOn)) {
-    problems.push('RESGRID_API_KEY_EXPIRES_ON must be a date in YYYY-MM-DD form');
-  } else if (apiKeyExpiresOn && Number.isNaN(new Date(`${apiKeyExpiresOn}T00:00:00Z`).getTime())) {
-    problems.push('RESGRID_API_KEY_EXPIRES_ON is not a real date');
-  }
-
-  const priorityRaw = req('RESGRID_PRIORITY_ID');
-  const priorityId = Number(priorityRaw);
-  if (priorityRaw && !Number.isInteger(priorityId)) problems.push('RESGRID_PRIORITY_ID must be an integer');
-
   const limits = { ...DEFAULT_LIMITS };
   for (const key of Object.keys(LIMIT_ENV) as (keyof Limits)[]) {
     limits[key] = int(LIMIT_ENV[key], DEFAULT_LIMITS[key]);
@@ -179,13 +157,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     runJobs: bool('RUN_JOBS', true),
     logLevel: get('LOG_LEVEL') ?? 'info',
     clientIpHeader: get('CLIENT_IP_HEADER')?.toLowerCase(),
-    resgrid: {
-      apiBase,
-      apiKey,
-      apiKeyExpiresOn,
-      callTypeName: req('RESGRID_CALL_TYPE_NAME'),
-      priorityId,
-    },
+    departmentsFile: get('DEPARTMENTS_FILE') ?? 'departments.json',
     intakesFile: get('INTAKES_FILE'),
     intakesJson: get('INTAKES_JSON'),
     phoneHashSecret: secret('PHONE_HASH_SECRET'),

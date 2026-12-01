@@ -9,10 +9,11 @@ import type { AppContext } from '../context.js';
 import type { CoreResult } from '../core/types.js';
 import type { Db } from '../db/index.js';
 import type { Submission, SubmissionStatus, SubmissionUpdate } from '../db/types.js';
+import { soleDepartment } from '../departments/registry.js';
+import { isPaused, pauseDelivery } from '../departments/state.js';
 import { safeError } from '../errors.js';
 import { bumpLiveVersion } from '../live/version.js';
 import { METRICS } from '../metrics.js';
-import { pauseDelivery } from '../state.js';
 import { nextAttemptAt } from './backoff.js';
 import { buildSaveCallInput } from './mapping.js';
 
@@ -133,11 +134,11 @@ export async function failIfPausedInline(ctx: AppContext, submissionId: string):
       .executeTakeFirst();
     if (row?.status !== 'queued' || row.is_demo) return undefined;
     const state = await trx
-      .selectFrom('relay_state')
-      .select('paused')
-      .where('id', '=', 1)
+      .selectFrom('department_state')
+      .select('lifecycle')
+      .where('department_id', '=', soleDepartment(ctx).id)
       .executeTakeFirstOrThrow();
-    if (!state.paused) return undefined;
+    if (!isPaused(state)) return undefined;
     await failNotSentInTrx(trx, row, ctx.clock.now(), NOT_SENT_CAUSES.paused, 'delivery is paused');
     return row;
   });
@@ -219,12 +220,13 @@ export async function attemptDelivery(
     }
 
     // PRD §8.4: while paused, no Core calls of any kind.
+    const department = soleDepartment(ctx);
     const state = await trx
-      .selectFrom('relay_state')
-      .select(['paused', 'required_address', 'required_name'])
-      .where('id', '=', 1)
+      .selectFrom('department_state')
+      .select(['lifecycle', 'required_address', 'required_name'])
+      .where('department_id', '=', department.id)
       .executeTakeFirstOrThrow();
-    if (state.paused) {
+    if (isPaused(state)) {
       if (!opts.inline) return { kind: 'paused' };
       await failNotSentInTrx(trx, row, claimedAt, NOT_SENT_CAUSES.paused, 'delivery is paused');
       return { kind: 'not_sent_paused', row };
@@ -237,13 +239,14 @@ export async function attemptDelivery(
       .select('full_name')
       .where('id', '=', row.user_id)
       .executeTakeFirst();
-    const input = buildSaveCallInput({ ...row, contact_name: user?.full_name ?? null }, ctx.config.resgrid, {
-      requiredAddress: state.required_address,
-      requiredName: state.required_name,
-    });
+    const input = buildSaveCallInput(
+      { ...row, contact_name: user?.full_name ?? null },
+      department.definition,
+      { requiredAddress: state.required_address, requiredName: state.required_name },
+    );
     let result: CoreResult<{ callId: string }>;
     try {
-      result = await ctx.core.saveCall(
+      result = await department.core.saveCall(
         input,
         row.id,
         opts.timeoutMs === undefined ? undefined : { timeoutMs: opts.timeoutMs },
@@ -369,7 +372,12 @@ async function afterCore(
       return 'failed';
     }
     case 'auth': {
-      const flipped = await pauseDelivery(ctx.db, now, `Core returned ${result.httpStatus} on SaveCall`);
+      const flipped = await pauseDelivery(
+        ctx.db,
+        soleDepartment(ctx).id,
+        now,
+        `Core returned ${result.httpStatus} on SaveCall`,
+      );
       ctx.log.error(
         { ...ids, httpStatus: result.httpStatus, flipped },
         'Core refused the API key; delivery paused',

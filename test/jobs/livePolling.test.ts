@@ -9,6 +9,7 @@ import { ALERT_CODES } from '../../src/alerts.js';
 import { deriveAuthKeys } from '../../src/auth/keys.js';
 import { SECOND } from '../../src/clock.js';
 import { attemptDelivery } from '../../src/delivery/deliver.js';
+import { getDepartmentState, pauseDelivery } from '../../src/departments/state.js';
 import {
   CLOSED_INTERVAL_MS,
   DISPATCHED_INTERVAL_MS,
@@ -18,9 +19,15 @@ import {
 import { readSnapshot } from '../../src/live/read.js';
 import { unitKey } from '../../src/live/units.js';
 import { WATCH_MS, watchSubmission } from '../../src/live/watch.js';
-import { getState, pauseDelivery } from '../../src/state.js';
 import { getSubmission } from '../delivery/fixtures.js';
-import { closeTestDb, createTestContext, DEMO_INTAKE_CODE, resetDb, testConfig } from '../helpers/context.js';
+import {
+  closeTestDb,
+  createTestContext,
+  DEMO_INTAKE_CODE,
+  resetDb,
+  TEST_DEPARTMENT_ID,
+  testConfig,
+} from '../helpers/context.js';
 import { deliverToMock, insertSubmissionOn, insertUser, mockContext } from './fixtures.js';
 
 let mock: RunningMockCore;
@@ -420,7 +427,7 @@ describe('unit poll step (plan §5.1, D11, D12)', () => {
     mock.control.setScopes(['calls.create', 'calls.read', 'calls.update', 'reference.read']);
     ctx.clock.advanceSeconds(1);
     await runStatusPollerPass(ctx);
-    expect((await getState(ctx.db)).paused).toBe(true);
+    expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).lifecycle).toBe('paused');
     expect(ctx.alerts.alerts).toContainEqual(
       expect.objectContaining({ severity: 'critical', code: ALERT_CODES.deliveryPaused }),
     );
@@ -439,7 +446,7 @@ describe('unit poll step (plan §5.1, D11, D12)', () => {
       if (s === 1) await watchSubmission(ctx.db, sos.id, ctx.clock.now());
     });
     expect(r.units).toEqual([10, 20]);
-    expect((await getState(ctx.db)).paused).toBe(false);
+    expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).lifecycle).toBe('active');
     expect(await ctx.db.selectFrom('submission_units').selectAll().execute()).toHaveLength(1);
   });
 
@@ -447,7 +454,7 @@ describe('unit poll step (plan §5.1, D11, D12)', () => {
     const ctx = mockContext(mock);
     const sos = await dispatchedSos(ctx);
     await watchSubmission(ctx.db, sos.id, ctx.clock.now());
-    await pauseDelivery(ctx.db, ctx.clock.now(), 'test');
+    await pauseDelivery(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), 'test');
     mock.control.setUnitStatuses([unitRow({ DestinationId: Number(sos.callId) })]);
     mock.control.clearRequests();
     await run([ctx], 30);

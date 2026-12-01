@@ -5,10 +5,17 @@ import { DAY } from '../clock.js';
 import type { AppContext } from '../context.js';
 import { phoneHash } from '../crypto.js';
 import type { Block, SubmissionStatus } from '../db/types.js';
+import { soleDepartment } from '../departments/registry.js';
+import {
+  getDepartmentState,
+  isPaused,
+  pauseDelivery,
+  resumeDelivery,
+  unavailableReason,
+} from '../departments/state.js';
 import { ApiError, errors } from '../errors.js';
 import { newBlockId } from '../ids.js';
 import { METRICS } from '../metrics.js';
-import { getState, pauseDelivery, resumeDelivery, unavailableReason } from '../state.js';
 import type { AdminApp } from './app.js';
 
 const NullableString = Type.Union([Type.String(), Type.Null()]);
@@ -101,13 +108,13 @@ export async function adminRoutes(app: AdminApp, ctx: AppContext): Promise<void>
   const { db, clock } = ctx;
 
   const stateView = async () => {
-    const s = await getState(db);
-    return { paused: s.paused, pausedReason: s.paused_reason, pausedAt: iso(s.paused_at) };
+    const s = await getDepartmentState(db, soleDepartment(ctx).id);
+    return { paused: isPaused(s), pausedReason: s.paused_reason, pausedAt: iso(s.paused_at) };
   };
 
   app.get('/admin/v1/health', { schema: { response: { 200: HealthBody } } }, async () => {
     const now = clock.now();
-    const s = await getState(db);
+    const s = await getDepartmentState(db, soleDepartment(ctx).id);
     const reason = unavailableReason(s, now);
 
     const open = await db
@@ -128,11 +135,11 @@ export async function adminRoutes(app: AdminApp, ctx: AppContext): Promise<void>
       .executeTakeFirst();
     const oldestAt = oldest?.oldest ?? null;
 
-    const expiresOn = ctx.config.resgrid.apiKeyExpiresOn;
+    const expiresOn = soleDepartment(ctx).definition.apiKeyExpiresOn;
     const daysRemaining = Math.floor((new Date(`${expiresOn}T00:00:00Z`).getTime() - now.getTime()) / DAY);
 
     return {
-      paused: s.paused,
+      paused: isPaused(s),
       pausedReason: s.paused_reason,
       pausedAt: iso(s.paused_at),
       available: reason === undefined,
@@ -166,7 +173,7 @@ export async function adminRoutes(app: AdminApp, ctx: AppContext): Promise<void>
       throw errors.badRequest('invalid_request', 'reason must be a string of 1 to 200 characters.');
     }
     const reason = raw ? `Paused by an operator: ${raw}` : 'Paused by an operator';
-    const changed = await pauseDelivery(db, clock.now(), reason);
+    const changed = await pauseDelivery(db, soleDepartment(ctx).id, clock.now(), reason);
     ctx.metrics.set(METRICS.paused, 1);
     if (changed) {
       req.log.warn('delivery paused by hand');
@@ -180,12 +187,12 @@ export async function adminRoutes(app: AdminApp, ctx: AppContext): Promise<void>
   });
 
   app.post('/admin/v1/delivery/resume', { schema: { response: { 200: StateBody } } }, async (req) => {
-    const s = await getState(db);
-    if (!s.paused) return stateView();
-    const res = await ctx.core.getFieldPolicy();
+    const s = await getDepartmentState(db, soleDepartment(ctx).id);
+    if (!isPaused(s)) return stateView();
+    const res = await soleDepartment(ctx).core.getFieldPolicy();
     switch (res.kind) {
       case 'ok':
-        await resumeDelivery(db);
+        await resumeDelivery(db, soleDepartment(ctx).id);
         ctx.metrics.set(METRICS.paused, 0);
         req.log.info('delivery resumed by an operator');
         return stateView();

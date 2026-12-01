@@ -5,14 +5,19 @@ import { DAY, HOUR, MINUTE, SECOND } from '../../src/clock.js';
 import { createCoreClient } from '../../src/core/client.js';
 import type { CoreClient } from '../../src/core/types.js';
 import {
+  getDepartmentState,
+  pauseDelivery,
+  resumeDelivery,
+  unavailableReason,
+} from '../../src/departments/state.js';
+import {
   checkKeyExpiry,
   createPolicyChecker,
   keyExpiryStage,
   retryDelayMs,
   runPolicyCheck,
 } from '../../src/jobs/policyChecker.js';
-import { getState, pauseDelivery, resumeDelivery, unavailableReason } from '../../src/state.js';
-import { closeTestDb, resetDb, testConfig, unusedCore } from '../helpers/context.js';
+import { closeTestDb, resetDb, setTestCore, TEST_DEPARTMENT_ID, unusedCore } from '../helpers/context.js';
 import { mockContext } from './fixtures.js';
 
 let mock: RunningMockCore;
@@ -30,9 +35,9 @@ beforeEach(async () => {
   mock.control.reset();
 });
 
-function ctxWith(resgrid: Partial<ReturnType<typeof testConfig>['resgrid']> = {}) {
-  const base = testConfig();
-  return mockContext(mock, testConfig({ resgrid: { ...base.resgrid, ...resgrid } }));
+/** A context against the mock, with the test department's definition changed by `definition`. */
+function ctxWith(definition: Record<string, unknown> = {}) {
+  return mockContext(mock, undefined, definition);
 }
 
 const coreRequests = () => mock.control.requests().length;
@@ -41,7 +46,7 @@ describe('policy check (PRD §13.2, §13.3; integration.md §6, §7)', () => {
   it('healthy: records ok, available, nothing required, no alert', async () => {
     const ctx = ctxWith();
     expect(await runPolicyCheck(ctx)).toBe('ok');
-    const s = await getState(ctx.db);
+    const s = await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID);
     expect(s).toMatchObject({
       check_status: 'ok',
       check_detail: null,
@@ -62,7 +67,7 @@ describe('policy check (PRD §13.2, §13.3; integration.md §6, §7)', () => {
   it('a call type name that differs only in case is a mismatch', async () => {
     const ctx = ctxWith({ callTypeName: 'public sos' });
     expect(await runPolicyCheck(ctx)).toBe('unhealthy');
-    const s = await getState(ctx.db);
+    const s = await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID);
     expect(s.check_status).toBe('unhealthy');
     expect(s.check_detail).toContain('public sos');
     expect(unavailableReason(s, ctx.clock.now())).toBe('unhealthy');
@@ -78,7 +83,7 @@ describe('policy check (PRD §13.2, §13.3; integration.md §6, §7)', () => {
     mock.control.setPriorities([{ Id: 3, Name: 'High', IsDeleted: true }]);
     const ctx = ctxWith();
     expect(await runPolicyCheck(ctx)).toBe('unhealthy');
-    expect((await getState(ctx.db)).check_detail).toContain('deleted');
+    expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).check_detail).toContain('deleted');
     expect(ctx.alerts.codes()).toEqual([ALERT_CODES.referenceMismatch]);
   });
 
@@ -86,7 +91,9 @@ describe('policy check (PRD §13.2, §13.3; integration.md §6, §7)', () => {
     mock.control.setPriorities([{ Id: 4, Name: 'Low' }]);
     const ctx = ctxWith();
     expect(await runPolicyCheck(ctx)).toBe('unhealthy');
-    expect((await getState(ctx.db)).check_detail).toContain('priority 3 not found');
+    expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).check_detail).toContain(
+      'priority 3 not found',
+    );
     expect(ctx.alerts.codes()).toEqual([ALERT_CODES.referenceMismatch]);
   });
 
@@ -102,7 +109,7 @@ describe('policy check (PRD §13.2, §13.3; integration.md §6, §7)', () => {
       mock.control.setFieldPolicy([{ Key: key, Required: true }]);
       const ctx = ctxWith();
       expect(await runPolicyCheck(ctx)).toBe('unhealthy');
-      const s = await getState(ctx.db);
+      const s = await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID);
       expect(s.check_detail).toContain(key);
       expect(unavailableReason(s, ctx.clock.now())).toBe('unhealthy');
       expect(ctx.alerts.alerts).toMatchObject([{ severity: 'critical', code: ALERT_CODES.policyUnmeetable }]);
@@ -123,7 +130,10 @@ describe('policy check (PRD §13.2, §13.3; integration.md §6, §7)', () => {
     mock.control.setFieldPolicy([{ Key: key, Required: true }]);
     const ctx = ctxWith();
     expect(await runPolicyCheck(ctx)).toBe('ok');
-    expect(await getState(ctx.db)).toMatchObject({ check_status: 'ok', ...flags });
+    expect(await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).toMatchObject({
+      check_status: 'ok',
+      ...flags,
+    });
   });
 
   it('keys that are always met or not enforced keep it healthy', async () => {
@@ -144,15 +154,15 @@ describe('policy check (PRD §13.2, §13.3; integration.md §6, §7)', () => {
     await runPolicyCheck(ctx);
     mock.control.setFieldPolicy([]);
     await runPolicyCheck(ctx);
-    expect((await getState(ctx.db)).required_location).toBe(false);
+    expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).required_location).toBe(false);
   });
 
   it('a 401 pauses delivery with one critical alert, after a single request', async () => {
     mock.control.setApiKey(`rgk_Other123_${'o'.repeat(43)}`);
     const ctx = ctxWith();
     expect(await runPolicyCheck(ctx)).toBe('auth');
-    const s = await getState(ctx.db);
-    expect(s.paused).toBe(true);
+    const s = await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID);
+    expect(s.lifecycle).toBe('paused');
     expect(s.paused_reason).toContain('401');
     expect(s.check_at).toBeNull();
     expect(coreRequests()).toBe(1);
@@ -168,7 +178,7 @@ describe('policy check (PRD §13.2, §13.3; integration.md §6, §7)', () => {
     mock.control.setScopes(['calls.create', 'calls.read']);
     const ctx = ctxWith();
     expect(await runPolicyCheck(ctx)).toBe('auth');
-    expect((await getState(ctx.db)).paused_reason).toContain('403');
+    expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).paused_reason).toContain('403');
   });
 
   it('Core unreachable records nothing, so availability lapses 24 hours after the last good check', async () => {
@@ -179,20 +189,24 @@ describe('policy check (PRD §13.2, §13.3; integration.md §6, §7)', () => {
     mock.control.injectFault('*', { status: 503 }, 1000);
     ctx.clock.advance(HOUR);
     expect(await runPolicyCheck(ctx)).toBe('unreachable');
-    let s = await getState(ctx.db);
+    let s = await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID);
     expect(s.check_at).toEqual(okAt);
-    expect(s.paused).toBe(false);
+    expect(s.lifecycle).toBe('active');
     expect(ctx.alerts.alerts).toEqual([]);
 
     ctx.clock.set(new Date(okAt.getTime() + DAY));
     expect(await runPolicyCheck(ctx)).toBe('unreachable');
-    expect(unavailableReason(await getState(ctx.db), ctx.clock.now())).toBeUndefined();
+    expect(
+      unavailableReason(await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID), ctx.clock.now()),
+    ).toBeUndefined();
     ctx.clock.advance(SECOND);
-    expect(unavailableReason(await getState(ctx.db), ctx.clock.now())).toBe('unverified');
+    expect(unavailableReason(await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID), ctx.clock.now())).toBe(
+      'unverified',
+    );
 
     mock.control.clearFaults();
     expect(await runPolicyCheck(ctx)).toBe('ok');
-    s = await getState(ctx.db);
+    s = await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID);
     expect(unavailableReason(s, ctx.clock.now())).toBeUndefined();
   });
 
@@ -203,7 +217,7 @@ describe('policy check (PRD §13.2, §13.3; integration.md §6, §7)', () => {
     mock.control.setFieldPolicy([]);
     ctx.clock.advance(HOUR);
     expect(await runPolicyCheck(ctx)).toBe('ok');
-    const s = await getState(ctx.db);
+    const s = await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID);
     expect(s).toMatchObject({ check_status: 'ok', check_detail: null });
     expect(unavailableReason(s, ctx.clock.now())).toBeUndefined();
   });
@@ -211,12 +225,15 @@ describe('policy check (PRD §13.2, §13.3; integration.md §6, §7)', () => {
   it('a network failure (connection refused) is "unreachable"', async () => {
     const ctx = mockContext(mock);
     const dead = { ...ctx };
-    dead.core = createCoreClient(
-      { apiBase: 'http://127.0.0.1:1', apiKey: 'rgk_x' },
-      { log: ctx.log, metrics: ctx.metrics },
+    setTestCore(
+      dead,
+      createCoreClient(
+        { apiBase: 'http://127.0.0.1:1', apiKey: 'rgk_x' },
+        { log: ctx.log, metrics: ctx.metrics },
+      ),
     );
     expect(await runPolicyCheck(dead)).toBe('unreachable');
-    expect((await getState(ctx.db)).check_status).toBe('unknown');
+    expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).check_status).toBe('unknown');
   });
 });
 
@@ -251,22 +268,22 @@ describe('policy checker job', () => {
       if (mock.control.requests().length > before) attemptsAt.push(s / 60);
     }
     expect(attemptsAt).toEqual([0, 1, 3, 7, 15, 30, 45, 60]);
-    expect((await getState(ctx.db)).check_status).toBe('unknown');
+    expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).check_status).toBe('unknown');
   });
 
   it('does nothing while paused, and checks as soon as delivery is resumed', async () => {
     const ctx = ctxWith();
-    await pauseDelivery(ctx.db, ctx.clock.now(), 'test');
+    await pauseDelivery(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), 'test');
     const job = createPolicyChecker(ctx);
     for (let i = 0; i < 5; i++) {
       await job.run();
       ctx.clock.advance(30 * SECOND);
     }
     expect(coreRequests()).toBe(0);
-    await resumeDelivery(ctx.db);
+    await resumeDelivery(ctx.db, TEST_DEPARTMENT_ID);
     await job.run();
     expect(coreRequests()).toBe(3);
-    expect((await getState(ctx.db)).check_status).toBe('ok');
+    expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).check_status).toBe('ok');
   });
 
   it('never throws, even when the Core client or the database does', async () => {
@@ -277,7 +294,7 @@ describe('policy checker job', () => {
         throw new Error('boom');
       },
     };
-    ctx.core = throwing;
+    setTestCore(ctx, throwing);
     const job = createPolicyChecker(ctx);
     await expect(job.run()).resolves.toBeUndefined();
 
@@ -342,7 +359,7 @@ describe('key expiry warnings (PRD §11.2)', () => {
 
   it('still warns while delivery is paused', async () => {
     const ctx = ctxWith({ apiKeyExpiresOn: '2026-11-01' });
-    await pauseDelivery(ctx.db, ctx.clock.now(), 'Core returned 401');
+    await pauseDelivery(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), 'Core returned 401');
     await createPolicyChecker(ctx).run();
     expect(ctx.alerts.codes()).toEqual([ALERT_CODES.keyExpiring]);
     expect(coreRequests()).toBe(0);

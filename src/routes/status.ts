@@ -20,7 +20,7 @@ const ErrorResponse = Type.Object({
 const receiptIdRe = new RegExp(RECEIPT_ID_PATTERN);
 
 /**
- * PRD §7.5; docs/live-sos-plan.md §3.3. Reads the database only; never touches ctx.core.
+ * PRD §7.5; docs/live-sos-plan.md §3.3. Reads the database only; never touches Core.
  * Returns the same live snapshot as the socket (plan §5.3, src/live/read.ts).
  * Authenticated by the owner's access token. Someone else's receipt is the same 404 as an unknown
  * one, so receipt ids cannot be probed.

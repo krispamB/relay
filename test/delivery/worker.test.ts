@@ -2,10 +2,17 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { ALERT_CODES } from '../../src/alerts.js';
 import { MINUTE, SECOND } from '../../src/clock.js';
 import { DEFAULT_LIMITS } from '../../src/config.js';
+import { getDepartmentState, pauseDelivery } from '../../src/departments/state.js';
 import { createDeliveryWorker, runDeliveryPass } from '../../src/jobs/deliveryWorker.js';
 import { type Labels, METRICS, type MetricName, type Metrics } from '../../src/metrics.js';
-import { getState, pauseDelivery } from '../../src/state.js';
-import { closeTestDb, createTestContext, resetDb, testConfig, unusedCore } from '../helpers/context.js';
+import {
+  closeTestDb,
+  createTestContext,
+  resetDb,
+  TEST_DEPARTMENT_ID,
+  testConfig,
+  unusedCore,
+} from '../helpers/context.js';
 import { eventsFor, getSubmission, insertSubmission, ok, retryable, scriptedCore } from './fixtures.js';
 
 beforeEach(() => resetDb());
@@ -103,12 +110,12 @@ describe('delivery worker', () => {
     await insertSubmission(ctx.db, new Date(now.getTime() - 1000));
     await runDeliveryPass(ctx);
     expect(core.calls).toHaveLength(1);
-    expect((await getState(ctx.db)).paused).toBe(true);
+    expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).lifecycle).toBe('paused');
   });
 
   it('makes no Core calls while paused and raises the critical reminder every pass', async () => {
     const ctx = createTestContext({ core: unusedCore() });
-    await pauseDelivery(ctx.db, ctx.clock.now(), 'Core returned 401 on SaveCall');
+    await pauseDelivery(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), 'Core returned 401 on SaveCall');
     await insertSubmission(ctx.db, ctx.clock.now());
     for (let i = 0; i < 3; i++) {
       await runDeliveryPass(ctx);
@@ -142,7 +149,7 @@ describe('delivery worker', () => {
   it('still fails at 30 minutes while paused, without any Core call', async () => {
     const ctx = createTestContext({ core: unusedCore() });
     const id = await insertSubmission(ctx.db, ctx.clock.now());
-    await pauseDelivery(ctx.db, ctx.clock.now(), 'Core returned 401 on SaveCall');
+    await pauseDelivery(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), 'Core returned 401 on SaveCall');
     ctx.clock.advance(30 * MINUTE);
     await runDeliveryPass(ctx);
     expect((await getSubmission(ctx.db, id)).status).toBe('failed');
@@ -151,7 +158,7 @@ describe('delivery worker', () => {
 
   it('delivers demo submissions while paused, never touching Core', async () => {
     const ctx = createTestContext({ core: unusedCore() });
-    await pauseDelivery(ctx.db, ctx.clock.now(), 'test');
+    await pauseDelivery(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), 'test');
     const demo = await insertSubmission(ctx.db, ctx.clock.now(), { is_demo: true, intake_code: 'DEMO-DEPT' });
     const real = await insertSubmission(ctx.db, ctx.clock.now());
     await runDeliveryPass(ctx);

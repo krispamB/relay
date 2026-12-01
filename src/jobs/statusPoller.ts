@@ -29,9 +29,10 @@ import type { AppContext } from '../context.js';
 import type { CallStateResult } from '../core/types.js';
 import { type Db, isUniqueViolation } from '../db/index.js';
 import { OPEN_STATUSES, type Submission, type SubmissionStatus, type SubmissionUpdate } from '../db/types.js';
+import { soleDepartment } from '../departments/registry.js';
+import { getDepartmentState, isPaused } from '../departments/state.js';
 import { bumpLiveVersion } from '../live/version.js';
 import { isWatched, WATCHED_INTERVAL_MS } from '../live/watch.js';
-import { getState } from '../state.js';
 import { pauseForAuth, safely } from './coreRead.js';
 import type { Job } from './runner.js';
 import { pollUnits } from './unitPoller.js';
@@ -121,7 +122,7 @@ export async function runStatusPollerPass(ctx: AppContext): Promise<void> {
   await advanceDemo(ctx);
 
   // PRD §8.4: while paused, no Core calls of any kind.
-  if ((await getState(ctx.db)).paused) return;
+  if (isPaused(await getDepartmentState(ctx.db, soleDepartment(ctx).id))) return;
   const pass: PassState = { keyConfirmed: false, stop: false };
   await pollReceived(ctx, pass);
   if (pass.stop) return;
@@ -333,7 +334,7 @@ async function pollReceived(ctx: AppContext, pass: PassState): Promise<void> {
   });
   if (claimed.length === 0) return;
 
-  const res = await safely(ctx, () => ctx.core.getPendingCalls());
+  const res = await safely(ctx, () => soleDepartment(ctx).core.getPendingCalls());
   if (res.kind === 'auth') {
     // GetPendingCalls takes no id, so a 401 or 403 here can only mean the key.
     await pauseForAuth(ctx, `Core returned ${res.httpStatus} on GetPendingCalls`);
@@ -419,7 +420,7 @@ async function pollDispatchedAndClosed(ctx: AppContext, pass: PassState): Promis
  */
 async function confirmKey(ctx: AppContext, pass: PassState): Promise<'good' | 'bad' | 'unknown'> {
   if (pass.keyConfirmed) return 'good';
-  const res = await safely(ctx, () => ctx.core.getFieldPolicy());
+  const res = await safely(ctx, () => soleDepartment(ctx).core.getFieldPolicy());
   if (res.kind === 'ok') {
     pass.keyConfirmed = true;
     return 'good';
@@ -429,7 +430,7 @@ async function confirmKey(ctx: AppContext, pass: PassState): Promise<'good' | 'b
 
 async function pollOne(ctx: AppContext, pass: PassState, row: Row): Promise<void> {
   const callId = row.core_call_id as string;
-  const res = await safely(ctx, () => ctx.core.getCall(callId));
+  const res = await safely(ctx, () => soleDepartment(ctx).core.getCall(callId));
   if (res.kind === 'auth') {
     const key = await confirmKey(ctx, pass);
     if (key === 'bad') {

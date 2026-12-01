@@ -15,9 +15,12 @@
 import { ALERT_CODES } from '../alerts.js';
 import { addMs, SECOND } from '../clock.js';
 import type { AppContext } from '../context.js';
+import type { CoreClient } from '../core/types.js';
 import type { Db } from '../db/index.js';
 import { isFinalStatus, type Recording } from '../db/types.js';
 import { nextAttemptAt } from '../delivery/backoff.js';
+import { soleDepartment } from '../departments/registry.js';
+import { isPaused } from '../departments/state.js';
 import { safeError } from '../errors.js';
 import { bumpLiveVersion } from '../live/version.js';
 import { METRICS } from '../metrics.js';
@@ -158,16 +161,17 @@ async function attachOne(ctx: AppContext, recordingId: string): Promise<void> {
     }
 
     // PRD §8.4: while paused, no Core calls of any kind.
+    const department = soleDepartment(ctx);
     const state = await trx
-      .selectFrom('relay_state')
-      .select('paused')
-      .where('id', '=', 1)
+      .selectFrom('department_state')
+      .select('lifecycle')
+      .where('department_id', '=', department.id)
       .executeTakeFirstOrThrow();
-    if (state.paused) return { kind: 'paused' };
+    if (isPaused(state)) return { kind: 'paused' };
 
-    let result: Awaited<ReturnType<AppContext['core']['saveCallFile']>>;
+    let result: Awaited<ReturnType<CoreClient['saveCallFile']>>;
     try {
-      result = await ctx.core.saveCallFile({
+      result = await department.core.saveCallFile({
         callId: sub.core_call_id,
         name: `${sub.reference}-${rec.seq}.m4a`,
         data: rec.bytes,

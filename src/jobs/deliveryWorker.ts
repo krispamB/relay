@@ -14,8 +14,9 @@ import {
   isPastHardStop,
   reportExpired,
 } from '../delivery/deliver.js';
+import { soleDepartment } from '../departments/registry.js';
+import { getDepartmentState, isPaused } from '../departments/state.js';
 import { METRICS } from '../metrics.js';
-import { getState } from '../state.js';
 import type { Job } from './runner.js';
 
 export const DELIVERY_INTERVAL_MS = 1000;
@@ -30,8 +31,8 @@ export function createDeliveryWorker(ctx: AppContext): Job {
 export async function runDeliveryPass(ctx: AppContext): Promise<void> {
   await failExpired(ctx);
 
-  const state = await getState(ctx.db);
-  if (state.paused) {
+  const state = await getDepartmentState(ctx.db, soleDepartment(ctx).id);
+  if (isPaused(state)) {
     // The Alerter de-duplicates the code to once per 15 minutes: that is the reminder (PRD §8.4).
     await ctx.alerts.raise({
       severity: 'critical',
@@ -93,7 +94,11 @@ async function deliverDue(ctx: AppContext, demoOnly: boolean): Promise<void> {
 
   for (const { id } of due) {
     const outcome = await attemptDelivery(ctx, id, { dueOnly: true });
-    if (outcome === 'queued' && !demoOnly && (await getState(ctx.db)).paused) {
+    if (
+      outcome === 'queued' &&
+      !demoOnly &&
+      isPaused(await getDepartmentState(ctx.db, soleDepartment(ctx).id))
+    ) {
       ctx.log.warn('delivery paused during a worker pass; stopping');
       return;
     }
@@ -110,7 +115,7 @@ async function updateGauges(ctx: AppContext): Promise<void> {
     .executeTakeFirstOrThrow();
   const depth = Number(row.depth);
   const oldestAgeS = row.oldest ? Math.max(0, (now.getTime() - new Date(row.oldest).getTime()) / 1000) : 0;
-  const paused = (await getState(ctx.db)).paused;
+  const paused = isPaused(await getDepartmentState(ctx.db, soleDepartment(ctx).id));
 
   ctx.metrics.set(METRICS.queueDepth, depth);
   ctx.metrics.set(METRICS.oldestQueuedAge, oldestAgeS);

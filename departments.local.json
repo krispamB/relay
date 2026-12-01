@@ -1,0 +1,13 @@
+[
+  {
+    "id": "bayelsa",
+    "displayName": "Bayelsa 911",
+    "emergencyPhone": "+15555550100",
+    "coreBaseUrl": "http://mock-core:4010",
+    "apiKeyEnv": "BAYELSA_CORE_API_KEY",
+    "apiKeyExpiresOn": "2030-01-01",
+    "callTypeName": "Public SOS",
+    "priorityId": 3,
+    "geometry": { "file": "departments/bayelsa.geojson" }
+  }
+]

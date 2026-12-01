@@ -1,8 +1,9 @@
 import { Type } from '@sinclair/typebox';
 import type { PublicApp } from '../app.js';
 import type { AppContext } from '../context.js';
+import { soleDepartment } from '../departments/registry.js';
+import { getDepartmentState, unavailableReason } from '../departments/state.js';
 import { errors } from '../errors.js';
-import { getState, unavailableReason } from '../state.js';
 
 const ErrorResponse = Type.Object({
   error: Type.Object({
@@ -52,7 +53,7 @@ export async function intakeRoutes(app: PublicApp, ctx: AppContext): Promise<voi
       let available = true;
       let required = { location: false, address: false, name: false };
       if (!intake.demo) {
-        const state = await getState(ctx.db);
+        const state = await getDepartmentState(ctx.db, soleDepartment(ctx).id);
         available = unavailableReason(state, ctx.clock.now()) === undefined;
         // PRD §13.3: the relay fills placeholders for address and name itself.
         required = { location: state.required_location, address: false, name: false };

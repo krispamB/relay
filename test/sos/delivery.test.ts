@@ -12,7 +12,13 @@ import {
 } from '../../src/sos/persist.js';
 import { validateContent, validateStatic } from '../../src/sos/validate.js';
 import { getSubmission, ok, scriptedCore } from '../delivery/fixtures.js';
-import { closeTestDb, resetDb, TEST_INTAKE_CODE, unusedCore } from '../helpers/context.js';
+import {
+  closeTestDb,
+  resetDb,
+  TEST_DEPARTMENT_ID,
+  TEST_INTAKE_CODE,
+  unusedCore,
+} from '../helpers/context.js';
 import { seedUser } from '../helpers/seed.js';
 import {
   ADDRESS,
@@ -119,6 +125,7 @@ describe('concurrency (PRD §8.3, AC3, AC7)', () => {
           user_id: user.id,
           idempotency_key: sameKey ? key : randomUUID(),
           intake_code: TEST_INTAKE_CODE,
+          department_id: TEST_DEPARTMENT_ID,
           reference: 'SOS-WWWW',
           status: 'queued',
           nature_label: 'SOS',

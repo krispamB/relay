@@ -1,14 +1,16 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildPublicApp } from '../../src/app.js';
 import { DAY } from '../../src/clock.js';
+import { pauseDelivery } from '../../src/departments/state.js';
 import { parseIntakes } from '../../src/intakes.js';
-import { pauseDelivery } from '../../src/state.js';
 import {
   closeTestDb,
   createTestContext,
   DEMO_INTAKE_CODE,
   markHealthy,
   resetDb,
+  setTestDepartmentState,
+  TEST_DEPARTMENT_ID,
   TEST_INTAKE_CODE,
 } from '../helpers/context.js';
 
@@ -84,18 +86,14 @@ describe('GET /v1/intake/:intakeCode', () => {
   describe('available', () => {
     it('is false when paused, but the demo intake stays available', async () => {
       const { ctx, get } = await setup();
-      await pauseDelivery(ctx.db, ctx.clock.now(), 'test');
+      await pauseDelivery(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), 'test');
       expect((await get(TEST_INTAKE_CODE)).json().available).toBe(false);
       expect((await get(DEMO_INTAKE_CODE)).json().available).toBe(true);
     });
 
     it('is false when the check is unhealthy, but the demo intake stays available', async () => {
       const { ctx, get } = await setup();
-      await ctx.db
-        .updateTable('relay_state')
-        .set({ check_status: 'unhealthy' })
-        .where('id', '=', 1)
-        .execute();
+      await setTestDepartmentState(ctx.db, { check_status: 'unhealthy' });
       expect((await get(TEST_INTAKE_CODE)).json().available).toBe(false);
       expect((await get(DEMO_INTAKE_CODE)).json().available).toBe(true);
     });
@@ -118,13 +116,13 @@ describe('GET /v1/intake/:intakeCode', () => {
   });
 
   describe('required', () => {
-    it('location follows relay_state; address and name stay false', async () => {
+    it('location follows the department state; address and name stay false', async () => {
       const { ctx, get } = await setup();
-      await ctx.db
-        .updateTable('relay_state')
-        .set({ required_location: true, required_address: true, required_name: true })
-        .where('id', '=', 1)
-        .execute();
+      await setTestDepartmentState(ctx.db, {
+        required_location: true,
+        required_address: true,
+        required_name: true,
+      });
       expect((await get(TEST_INTAKE_CODE)).json().required).toEqual({
         location: true,
         address: false,
@@ -135,7 +133,7 @@ describe('GET /v1/intake/:intakeCode', () => {
         address: false,
         name: false,
       });
-      await ctx.db.updateTable('relay_state').set({ required_location: false }).where('id', '=', 1).execute();
+      await setTestDepartmentState(ctx.db, { required_location: false });
       expect((await get(TEST_INTAKE_CODE)).json().required.location).toBe(false);
     });
   });

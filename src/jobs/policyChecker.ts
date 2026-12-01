@@ -14,9 +14,16 @@ import { ALERT_CODES } from '../alerts.js';
 import { DAY, HOUR, MINUTE, SECOND } from '../clock.js';
 import type { AppContext } from '../context.js';
 import type { CoreResult } from '../core/types.js';
+import { soleDepartment } from '../departments/registry.js';
+import {
+  type CheckResult,
+  getDepartmentState,
+  isPaused,
+  pauseDelivery,
+  recordCheck,
+} from '../departments/state.js';
 import { safeError } from '../errors.js';
 import { METRICS } from '../metrics.js';
-import { type CheckResult, getState, pauseDelivery, recordCheck } from '../state.js';
 import type { Job } from './runner.js';
 
 /** How often the job wakes to see whether a check is due. */
@@ -86,7 +93,7 @@ async function safely<T>(ctx: AppContext, fn: () => Promise<CoreResult<T>>): Pro
 }
 
 async function pauseForAuth(ctx: AppContext, reason: string): Promise<void> {
-  const flipped = await pauseDelivery(ctx.db, ctx.clock.now(), reason);
+  const flipped = await pauseDelivery(ctx.db, soleDepartment(ctx).id, ctx.clock.now(), reason);
   ctx.log.error({ reason, flipped }, 'Core refused the API key; delivery paused');
   if (flipped) {
     ctx.metrics.set(METRICS.paused, 1);
@@ -103,12 +110,12 @@ async function pauseForAuth(ctx: AppContext, reason: string): Promise<void> {
  * Reads stop at the first refusal or failure, so a bad key costs one request, not three.
  */
 export async function runPolicyCheck(ctx: AppContext): Promise<PolicyCheckOutcome> {
-  if ((await getState(ctx.db)).paused) return 'paused';
+  if (isPaused(await getDepartmentState(ctx.db, soleDepartment(ctx).id))) return 'paused';
 
   const reads = [
-    ['GetAllCallTypes', () => ctx.core.getCallTypes()],
-    ['GetAllCallPriorites', () => ctx.core.getCallPriorities()],
-    ['GetNewCallFieldPolicy', () => ctx.core.getFieldPolicy()],
+    ['GetAllCallTypes', () => soleDepartment(ctx).core.getCallTypes()],
+    ['GetAllCallPriorites', () => soleDepartment(ctx).core.getCallPriorities()],
+    ['GetNewCallFieldPolicy', () => soleDepartment(ctx).core.getFieldPolicy()],
   ] as const;
   const data: unknown[] = [];
   for (const [endpoint, read] of reads) {
@@ -140,10 +147,10 @@ export async function runPolicyCheck(ctx: AppContext): Promise<PolicyCheckOutcom
 
   const result = evaluateCheck(
     { callTypeNames: types.names, priorities: priorities.priorities, requiredKeys: policy.requiredKeys },
-    ctx.config.resgrid,
+    soleDepartment(ctx).definition,
   );
   // The pause could have been set by another job while we read; a recorded check does not undo it.
-  await recordCheck(ctx.db, ctx.clock.now(), {
+  await recordCheck(ctx.db, soleDepartment(ctx).id, ctx.clock.now(), {
     status: result.status,
     ...(result.detail !== undefined ? { detail: result.detail } : {}),
     required: result.required,
@@ -200,7 +207,7 @@ export function keyExpiryLogCode(stage: KeyExpiryStage): string {
  */
 export async function checkKeyExpiry(ctx: AppContext): Promise<KeyExpiryStage | undefined> {
   const now = ctx.clock.now();
-  const { apiKeyExpiresOn } = ctx.config.resgrid;
+  const { apiKeyExpiresOn } = soleDepartment(ctx).definition;
   const stage = keyExpiryStage(apiKeyExpiresOn, now);
   if (!stage) return undefined;
 

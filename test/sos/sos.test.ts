@@ -4,12 +4,20 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MINUTE } from '../../src/clock.js';
 import { DEFAULT_SOS_NATURE_TEXT } from '../../src/config.js';
 import { phoneHash } from '../../src/crypto.js';
+import { getDepartmentState, pauseDelivery } from '../../src/departments/state.js';
 import { parseIntakes } from '../../src/intakes.js';
 import { METRICS } from '../../src/metrics.js';
 import { resetSosBudget, setSosBudget } from '../../src/sos/budget.js';
-import { pauseDelivery } from '../../src/state.js';
 import { eventsFor, getSubmission, ok, scriptedCore } from '../delivery/fixtures.js';
-import { closeTestDb, DEMO_INTAKE_CODE, resetDb, TEST_INTAKE_CODE, unusedCore } from '../helpers/context.js';
+import {
+  closeTestDb,
+  DEMO_INTAKE_CODE,
+  resetDb,
+  setTestDepartmentState,
+  TEST_DEPARTMENT_ID,
+  TEST_INTAKE_CODE,
+  unusedCore,
+} from '../helpers/context.js';
 import {
   ADDRESS,
   caller,
@@ -153,9 +161,7 @@ describe('responses (PRD §7.4, app PRD §7.1)', () => {
         },
       });
       expect(res.headers['retry-after']).toBe('60');
-      expect(
-        (await h.ctx.db.selectFrom('relay_state').select('paused').executeTakeFirstOrThrow()).paused,
-      ).toBe(true);
+      expect((await getDepartmentState(h.ctx.db, TEST_DEPARTMENT_ID)).lifecycle).toBe('paused');
       expect(h.ctx.alerts.codes()).toEqual(['delivery_paused']);
       expect(h.metrics.count(METRICS.submissions, { outcome: 'not_sent' })).toBe(1);
       expect(h.metrics.count(METRICS.submissions, { outcome: 'queued' })).toBe(0);
@@ -191,7 +197,7 @@ describe('responses (PRD §7.4, app PRD §7.1)', () => {
       expect(next.body.receiptId).toBeUndefined();
 
       // Once resumed, a new SOS goes through, and the refused one is never sent.
-      await h.ctx.db.updateTable('relay_state').set({ paused: false }).where('id', '=', 1).execute();
+      await setTestDepartmentState(h.ctx.db, { lifecycle: 'active' });
       const after = await d.send();
       expect(after.status).toBe(201);
       expect(after.body.status).toBe('received');
@@ -203,7 +209,8 @@ describe('responses (PRD §7.4, app PRD §7.1)', () => {
     // Pauses delivery in the same transaction that saves the SOS, i.e. after step 10 passed.
     async function pauseOnInsert(hh: Harness) {
       await sql`CREATE OR REPLACE FUNCTION test_pause_on_insert() RETURNS trigger AS $$
-        BEGIN UPDATE relay_state SET paused = true, paused_reason = 'test' WHERE id = 1; RETURN NEW; END
+        BEGIN UPDATE department_state SET lifecycle = 'paused', paused_reason = 'test'
+          WHERE department_id = 'test-dept'; RETURN NEW; END
         $$ LANGUAGE plpgsql`.execute(hh.ctx.db);
       await sql`CREATE TRIGGER test_pause_on_insert AFTER INSERT ON submissions
         FOR EACH ROW EXECUTE FUNCTION test_pause_on_insert()`.execute(hh.ctx.db);
@@ -254,7 +261,7 @@ describe('responses (PRD §7.4, app PRD §7.1)', () => {
   it('a demo SOS is still accepted and received while paused', async () => {
     h = await harness({ core: unusedCore() });
     const d = await caller(h);
-    await pauseDelivery(h.ctx.db, h.ctx.clock.now(), 'test');
+    await pauseDelivery(h.ctx.db, TEST_DEPARTMENT_ID, h.ctx.clock.now(), 'test');
     const res = await d.send({ intakeCode: DEMO_INTAKE_CODE });
     expect(res.status).toBe(201);
     expect(res.body.status).toBe('received');
@@ -400,15 +407,14 @@ describe('responses (PRD §7.4, app PRD §7.1)', () => {
   });
 
   it.each([
-    ['paused', async (hh: Harness) => void (await pauseDelivery(hh.ctx.db, hh.ctx.clock.now(), 'test'))],
+    [
+      'paused',
+      async (hh: Harness) =>
+        void (await pauseDelivery(hh.ctx.db, TEST_DEPARTMENT_ID, hh.ctx.clock.now(), 'test')),
+    ],
     [
       'unhealthy',
-      async (hh: Harness) =>
-        void (await hh.ctx.db
-          .updateTable('relay_state')
-          .set({ check_status: 'unhealthy' })
-          .where('id', '=', 1)
-          .execute()),
+      async (hh: Harness) => void (await setTestDepartmentState(hh.ctx.db, { check_status: 'unhealthy' })),
     ],
     ['never checked', async (_hh: Harness) => {}],
     [
@@ -577,7 +583,7 @@ describe('the order of checks (PRD §7.4)', () => {
     const key = randomUUID();
     const first = await d.send({}, { key });
     expect(first.status).toBe(202);
-    await pauseDelivery(h.ctx.db, h.ctx.clock.now(), 'test');
+    await pauseDelivery(h.ctx.db, TEST_DEPARTMENT_ID, h.ctx.clock.now(), 'test');
 
     const replay = await d.send({}, { key });
     expect(replay.status).toBe(202);
@@ -601,7 +607,7 @@ describe('the order of checks (PRD §7.4)', () => {
     const d = await caller(h);
     await d.send();
     await closeAll(h, d.user.id);
-    await pauseDelivery(h.ctx.db, h.ctx.clock.now(), 'test');
+    await pauseDelivery(h.ctx.db, TEST_DEPARTMENT_ID, h.ctx.clock.now(), 'test');
     expect((await d.send()).status).toBe(429);
   });
 });
@@ -609,7 +615,7 @@ describe('the order of checks (PRD §7.4)', () => {
 describe('demo intake (PRD §6.3)', () => {
   it('works while delivery is paused and never touches Core', async () => {
     h = await harness({ core: unusedCore(), healthy: false });
-    await pauseDelivery(h.ctx.db, h.ctx.clock.now(), 'test');
+    await pauseDelivery(h.ctx.db, TEST_DEPARTMENT_ID, h.ctx.clock.now(), 'test');
     const d = await caller(h);
     const res = await d.send({ intakeCode: DEMO_INTAKE_CODE });
     expect(res.status).toBe(201);

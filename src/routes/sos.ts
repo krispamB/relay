@@ -22,6 +22,8 @@ import type { AppContext } from '../context.js';
 import { phoneHash } from '../crypto.js';
 import type { Submission, SubmissionStatus } from '../db/types.js';
 import { attemptDelivery, type DeliveryOutcome, failIfPausedInline } from '../delivery/deliver.js';
+import { soleDepartment } from '../departments/registry.js';
+import { getDepartmentState } from '../departments/state.js';
 import { ApiError, errors } from '../errors.js';
 import { METRICS } from '../metrics.js';
 import { inlineTimeoutMs, sosBudget } from '../sos/budget.js';
@@ -36,7 +38,6 @@ import {
 import { httpStatusFor, openSubmissionError, receiptFor } from '../sos/receipt.js';
 import { SosBody, SosHeaders, SosResponses } from '../sos/schemas.js';
 import { validateContent, validateStatic } from '../sos/validate.js';
-import { getState } from '../state.js';
 
 /** Retry-After for a 503 while the intake is unavailable: the app does not auto-retry anyway. */
 export const UNAVAILABLE_RETRY_AFTER_S = 60;
@@ -149,7 +150,7 @@ export async function sosRoutes(app: PublicApp, ctx: AppContext): Promise<void> 
     if (open) throw conflict(req.log, open, st.demo);
 
     // The checks that depend on the intake, the clock and the field policy.
-    const state = await getState(ctx.db);
+    const state = await getDepartmentState(ctx.db, soleDepartment(ctx).id);
     const content = validateContent(sos, ctx.clock.now(), {
       // The demo intake never reaches Core, so Core's field policy does not apply to it (PRD §7.1).
       requiredLocation: intake.demo ? false : state.required_location,

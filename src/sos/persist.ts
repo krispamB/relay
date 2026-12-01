@@ -12,9 +12,10 @@ import { sql } from 'kysely';
 import type { AppContext } from '../context.js';
 import { type Db, isUniqueViolation } from '../db/index.js';
 import { OPEN_STATUSES, type Submission } from '../db/types.js';
+import { soleDepartment } from '../departments/registry.js';
+import { getDepartmentState, type UnavailableReason, unavailableReason } from '../departments/state.js';
 import { newReceiptId, newReference } from '../ids.js';
 import type { Intake } from '../intakes.js';
-import { getState, type UnavailableReason, unavailableReason } from '../state.js';
 import { INLINE_HOLD_US } from './budget.js';
 import { checkSosLimits, type LimitHit } from './limits.js';
 import type { SosContent } from './validate.js';
@@ -140,9 +141,12 @@ async function persistOnce(ctx: AppContext, input: PersistInput): Promise<Persis
     );
     if (hit) return { kind: 'limited', hit };
 
+    // The department that handles a real SOS for life (PRD §18.4). Routing by location is issue #9.
+    const departmentId = intake.demo ? null : soleDepartment(ctx).id;
+
     // Step 10. The demo intake is not affected by availability (PRD §6.3, §6.4).
-    if (!intake.demo) {
-      const reason = unavailableReason(await getState(trx), now);
+    if (departmentId !== null) {
+      const reason = unavailableReason(await getDepartmentState(trx, departmentId), now);
       if (reason) return { kind: 'unavailable', reason };
     }
 
@@ -155,6 +159,7 @@ async function persistOnce(ctx: AppContext, input: PersistInput): Promise<Persis
         user_id: userId,
         idempotency_key: input.idempotencyKey,
         intake_code: intake.code,
+        department_id: departmentId,
         is_demo: intake.demo,
         reference: newReference(),
         status: 'queued',

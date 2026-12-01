@@ -15,7 +15,7 @@ import {
   validateStatic,
 } from '../../src/sos/validate.js';
 import { getSubmission, ok, scriptedCore } from '../delivery/fixtures.js';
-import { closeTestDb, resetDb } from '../helpers/context.js';
+import { closeTestDb, resetDb, setTestDepartmentState } from '../helpers/context.js';
 import { ADDRESS, caller, type Harness, harness, isoAgo, LAT, LON, postSos } from './helpers.js';
 
 const NOW = new Date('2026-11-17T12:00:00.000Z');
@@ -241,7 +241,7 @@ describe('validation through the API (PRD §7.4)', () => {
 
   it('honours required_location from the field policy', async () => {
     h = await harness({ core: scriptedCore(ok()) });
-    await h.ctx.db.updateTable('relay_state').set({ required_location: true }).where('id', '=', 1).execute();
+    await setTestDepartmentState(h.ctx.db, { required_location: true });
     const res = await send({ location: undefined, address: ADDRESS });
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe('location_required');
