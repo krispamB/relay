@@ -91,6 +91,15 @@ describe('docs/openapi.json', () => {
     expect(Object.keys(op?.requestBody?.content ?? {})).toEqual(['audio/mp4']);
   });
 
+  it('documents the coverage bundle as public, with a 304', async () => {
+    const op = (await committed()).paths['/v1/coverage']?.get as
+      | (Operation & { responses?: Record<string, unknown> })
+      | undefined;
+    expect(op).toBeDefined();
+    expect(op?.security).toBeUndefined();
+    expect(Object.keys(op?.responses ?? {})).toEqual(['200', '304', '429']);
+  });
+
   it('leaves the SOS operations out of the auth tag', async () => {
     const doc = await committed();
     for (const [method, path] of SOS_OPERATIONS) {
