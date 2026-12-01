@@ -74,6 +74,7 @@ export async function sosRoutes(app: PublicApp, ctx: AppContext): Promise<void> 
   const routing = createRoutingConfig(
     ctx.departments.all.map((d) => d.definition),
     ctx.config.maxMarginM,
+    ctx.departments.referenceLayerHash,
   );
 
   app.post(
@@ -183,7 +184,7 @@ export async function sosRoutes(app: PublicApp, ctx: AppContext): Promise<void> 
       case 'open':
         throw conflict(req.log, outcome.row, st.demo);
       case 'out_of_coverage':
-        ctx.metrics.inc(METRICS.outOfCoverage, { grid3_state: 'unknown' });
+        ctx.metrics.inc(METRICS.outOfCoverage, { grid3_state: outcome.grid3State });
         throw errors.outOfCoverage(ctx.config.fallbackEmergencyPhone);
       case 'limited': {
         const { rule, retryAfterSeconds } = outcome.hit;

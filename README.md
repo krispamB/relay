@@ -186,13 +186,17 @@ Each Resgrid department the relay serves has a **definition in the repo** ([PRD 
 | `apiKeyExpiresOn` | `YYYY-MM-DD`. Core has no endpoint to read a key's expiry, so the definition gives it; the relay warns at 30 and 7 days. |
 | `callTypeName`, `priorityId` | Must match Core exactly (the type name is case-sensitive). A mismatch makes the intake unavailable. |
 | `maxMarginM`, `alertWebhookEnv` | Optional. Routing margin override and the env var holding a department alert webhook (used by later releases; a named webhook variable must be set). |
-| `geometry` | `{ "file": "departments/<id>.geojson" }`: a GeoJSON Polygon or MultiPolygon (or a one-feature collection of one), path relative to the definitions file. |
+| `geometry` | `{ "grid3State": "BY" }` uses the full GRID3 state. For a custom area, use `{ "withinGrid3State": "BY", "file": "departments/<id>.geojson" }` or supply `geojson` inline. Provide a GeoJSON Polygon or MultiPolygon as a geometry, Feature, or one-feature FeatureCollection. File paths are relative to the definitions file. |
 
-At boot every instance **syncs** the definitions into PostGIS (`department_geometries`) under an advisory lock; an unchanged definition writes nothing. The relay **refuses to start** if a department's API key variable is missing or malformed, its geometry is invalid and `ST_MakeValid` cannot repair it into a non-empty polygon, or any two defined departments overlap by more than 10,000 m² (regardless of lifecycle). Repairable geometry is stored repaired, with a warning naming the department. **Runtime state** (lifecycle `active` / `paused`, pause reason and time, last check result and time, field policy flags) is per department in `department_state`; a new department starts `active`. This release still serves **exactly one** department (it refuses to start with more): routing an SOS by location comes later (PRD section 18.4).
+At boot every instance syncs the GRID3 reference layer and department definitions into PostGIS under an advisory lock. Boot fails for an unknown state code, a custom area outside its claimed state plus a 50 m buffer, a missing or malformed department API key, geometry that cannot be repaired, or overlap above 10,000 m² between any two defined departments. PostGIS repairs invalid custom geometry where possible and the relay logs a warning naming the department. Department lifecycle and check results live in `department_state`. A new department starts `active`.
 
 To carve a smaller department out of a parent, make one PR that adds the new department definition and changes the parent's geometry to leave a hole for it. Deploy that change, then activate the new department right after deployment; until activation, the carved-out area has no active coverage.
 
-Bayelsa's geometry (`departments/bayelsa.geojson`) is a rough placeholder outline until the GRID3 state boundaries arrive. **Before deploying, set the production values in `departments.json`** (Core base URL, call type, priority id, key expiry, emergency phone): they replace the old `RESGRID_*` variables, and the committed values are placeholders.
+Production and Docker Compose use the GRID3 Bayelsa boundary (`BY`). Before deploying, set the production Core base URL, call type, priority ID, key expiry, and emergency phone in `departments.json`.
+
+State boundaries: GRID3 NGA – Operational State Boundaries (GRID3, eHealth Africa), CC BY 4.0
+
+Run `npm run grid3:import` to regenerate `data/grid3/states.json` from the committed download. The importer verifies the SHA-256 pinned in the script, rounds coordinates to six decimal places, removes consecutive duplicate vertices, and closes rings. It writes one record per state in code order. Run `npm run grid3:import -- --check` to verify that the import reproduces the committed file byte for byte. Download and license details are in [GRID3 source provenance](data/grid3/SOURCE.md).
 
 ## Auth
 

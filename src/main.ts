@@ -11,6 +11,7 @@ import {
   type DepartmentDefinition,
   loadDepartmentsFile,
 } from './departments/definitions.js';
+import { loadGrid3ReferenceLayer } from './departments/grid3.js';
 import { createDepartmentRegistry } from './departments/registry.js';
 import { syncDepartments } from './departments/sync.js';
 import { IntakeConfigError, loadIntakesFromConfig } from './intakes.js';
@@ -47,12 +48,18 @@ async function main(): Promise<void> {
   const metrics = createPromMetrics();
   const alerts = createWebhookAlerter({ db, clock, log, webhookUrl: config.alertWebhookUrl });
 
-  // PRD §18.3: definitions → PostGIS, refusing to start on a missing key or unrepairable geometry.
+  // PRD §18.3: sync the GRID3 layer and department definitions before accepting requests.
   let departments: ReturnType<typeof createDepartmentRegistry>;
   try {
-    const synced = await syncDepartments(db, definitions, process.env, { log, now: clock.now() });
-    departments = createDepartmentRegistry(synced.departments, (core) =>
-      createCoreClient(core, { log, metrics, clock }),
+    const synced = await syncDepartments(db, definitions, process.env, {
+      referenceLayer: loadGrid3ReferenceLayer(),
+      log,
+      now: clock.now(),
+    });
+    departments = createDepartmentRegistry(
+      synced.departments,
+      (core) => createCoreClient(core, { log, metrics, clock }),
+      synced.referenceLayerHash,
     );
   } catch (err) {
     if (err instanceof DepartmentConfigError) {

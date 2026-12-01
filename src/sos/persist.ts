@@ -12,7 +12,7 @@ import { sql } from 'kysely';
 import type { AppContext } from '../context.js';
 import { type Db, isUniqueViolation } from '../db/index.js';
 import { OPEN_STATUSES, type Submission } from '../db/types.js';
-import { type RoutedFix, type RoutingConfig, routeFix } from '../departments/route.js';
+import { type RoutedFix, type RoutingConfig, routeFix, type UncoveredFix } from '../departments/route.js';
 import { getDepartmentState, type UnavailableReason, unavailableReason } from '../departments/state.js';
 import { newReceiptId, newReference } from '../ids.js';
 import { INLINE_HOLD_US } from './budget.js';
@@ -77,7 +77,7 @@ export type PersistOutcome =
   | { kind: 'open'; row: Submission }
   | { kind: 'limited'; hit: LimitHit }
   | { kind: 'unavailable'; reason: UnavailableReason }
-  | { kind: 'out_of_coverage' };
+  | UncoveredFix;
 
 export async function persistSubmission(ctx: AppContext, input: PersistInput): Promise<PersistOutcome> {
   for (let attempt = 1; ; attempt++) {

@@ -17,18 +17,10 @@ export type PolygonalGeoJson =
   | { type: 'Polygon'; coordinates: number[][][] }
   | { type: 'MultiPolygon'; coordinates: number[][][][] };
 
-/**
- * Where a department's coverage comes from. This slice has custom geometry only; a GRID3 state
- * reference (`{ kind: 'grid3'; state: string }`, issue #14) is the next variant.
- */
-export interface CustomGeometrySource {
-  kind: 'custom';
-  /** Recorded with the synced geometry, e.g. `custom:departments/bayelsa.geojson` or `custom:inline`. */
-  tag: string;
-  geojson: PolygonalGeoJson;
-}
-
-export type DepartmentGeometrySource = CustomGeometrySource;
+/** Where a department's coverage comes from. Custom areas must claim a reference state. */
+export type DepartmentGeometrySource =
+  | { kind: 'grid3'; state: string }
+  | { kind: 'custom'; withinGrid3State: string; geojson: PolygonalGeoJson };
 
 export interface DepartmentDefinition {
   /** Stable slug, e.g. `bayelsa`. Stored with every submission the department handles. */
@@ -59,6 +51,7 @@ export class DepartmentConfigError extends Error {
 }
 
 export const DEPARTMENT_ID_PATTERN = /^[a-z][a-z0-9-]{1,39}$/;
+export const GRID3_STATE_CODE_PATTERN = /^[A-Z]{2}$/;
 const ENV_NAME_PATTERN = /^[A-Z][A-Z0-9_]{0,99}$/;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -107,7 +100,7 @@ function unwrapGeoJson(raw: unknown): unknown {
 }
 
 export interface ParseOptions {
-  /** Resolves `geometry.file`. Without it, a definition must carry its geometry inline. */
+  /** Resolves `geometry.file`. Without it, custom geometry must be inline. */
   readGeometryFile?: (file: string) => unknown;
 }
 
@@ -211,13 +204,25 @@ function parseGeometry(
   opts: ParseOptions,
   fail: (msg: string) => void,
 ): DepartmentGeometrySource | undefined {
+  const invalidShape = () => fail('geometry must specify one of grid3State, file, or geojson');
   if (typeof g !== 'object' || g === null) {
-    fail('geometry must be { "file": "<GeoJSON file>" } or { "geojson": <Polygon or MultiPolygon> }');
+    invalidShape();
     return undefined;
   }
-  const o = g as { file?: unknown; geojson?: unknown };
+  const o = g as { grid3State?: unknown; withinGrid3State?: unknown; file?: unknown; geojson?: unknown };
+  if (o.grid3State !== undefined) {
+    if (o.file !== undefined || o.geojson !== undefined || o.withinGrid3State !== undefined) {
+      fail('geometry.grid3State cannot be combined with custom geometry fields');
+      return undefined;
+    }
+    if (typeof o.grid3State !== 'string' || !GRID3_STATE_CODE_PATTERN.test(o.grid3State)) {
+      fail('geometry.grid3State must be a two-letter uppercase GRID3 state code');
+      return undefined;
+    }
+    return { kind: 'grid3', state: o.grid3State };
+  }
+
   let geojson: unknown;
-  let tag: string;
   if (typeof o.file === 'string' && o.geojson === undefined) {
     if (!opts.readGeometryFile) {
       fail('geometry.file cannot be read here; give the geometry inline');
@@ -229,12 +234,10 @@ function parseGeometry(
       fail(`cannot read geometry file ${o.file}: ${(err as Error).message}`);
       return undefined;
     }
-    tag = `custom:${o.file}`;
   } else if (o.geojson !== undefined && o.file === undefined) {
     geojson = unwrapGeoJson(o.geojson);
-    tag = 'custom:inline';
   } else {
-    fail('geometry must be { "file": "<GeoJSON file>" } or { "geojson": <Polygon or MultiPolygon> }');
+    invalidShape();
     return undefined;
   }
   const problem = polygonalProblem(geojson);
@@ -242,7 +245,11 @@ function parseGeometry(
     fail(`geometry ${problem}`);
     return undefined;
   }
-  return { kind: 'custom', tag, geojson: geojson as PolygonalGeoJson };
+  if (typeof o.withinGrid3State !== 'string' || !GRID3_STATE_CODE_PATTERN.test(o.withinGrid3State)) {
+    fail('custom geometry requires geometry.withinGrid3State as a two-letter uppercase GRID3 state code');
+    return undefined;
+  }
+  return { kind: 'custom', withinGrid3State: o.withinGrid3State, geojson: geojson as PolygonalGeoJson };
 }
 
 /** Reads a departments file. `geometry.file` paths are relative to the file's directory. */

@@ -266,6 +266,8 @@ for real and demo intakes. The 409 carries that receipt next to the error.
 
 The relay saves no submission and the refusal does not count toward SOS limits. Use the supplied
 `fallbackPhone` for the call button. Its default is `112`.
+The aggregate refusal metric is labelled with the GRID3 state code or `outside_ng` for locations
+outside the reference layer.
 
 ```json
 {

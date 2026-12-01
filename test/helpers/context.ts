@@ -14,6 +14,7 @@ import type { CoreClient } from '../../src/core/types.js';
 import { createDb, type Db } from '../../src/db/index.js';
 import type { DepartmentStateTable } from '../../src/db/types.js';
 import { type DepartmentDefinition, parseDepartments } from '../../src/departments/definitions.js';
+import type { Grid3ReferenceLayer } from '../../src/departments/grid3.js';
 import { DepartmentRegistry } from '../../src/departments/registry.js';
 import { syncDepartments } from '../../src/departments/sync.js';
 import { type Intakes, parseIntakes } from '../../src/intakes.js';
@@ -44,6 +45,17 @@ export function squareGeoJson(lon: number, lat: number, size = 0.1) {
   };
 }
 
+/** Synthetic states, including a state with no department and a shared LA/BY border. */
+export const testGrid3Layer: Grid3ReferenceLayer = {
+  datasetVersion: 'test-v1',
+  sourceSha256: '0'.repeat(64),
+  states: [
+    { code: 'BY', name: 'Test Bayelsa', geometry: squareGeoJson(7, 2, 1) },
+    { code: 'FC', name: 'Test FCT', geometry: squareGeoJson(4, 8, 1) },
+    { code: 'LA', name: 'Test Lagos', geometry: squareGeoJson(1, 2, 6) },
+  ],
+};
+
 /** A definition as departments.json would hold it, geometry inline. */
 export function testDefinitionInput(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -55,7 +67,7 @@ export function testDefinitionInput(overrides: Record<string, unknown> = {}): Re
     apiKeyExpiresOn: '2028-01-01',
     callTypeName: 'Public SOS',
     priorityId: 3,
-    geometry: { geojson: squareGeoJson(6.0, 4.5) },
+    geometry: { withinGrid3State: 'LA', geojson: squareGeoJson(6.0, 4.5) },
     ...overrides,
   };
 }
@@ -68,7 +80,7 @@ export function testDefinition(overrides: Record<string, unknown> = {}): Departm
 export function testDepartments(
   core: CoreClient = unusedCore(),
   definition: DepartmentDefinition = testDefinition({
-    geometry: { geojson: squareGeoJson(3.25, 6.5, 0.25) },
+    geometry: { withinGrid3State: 'LA', geojson: squareGeoJson(3.25, 6.5, 0.25) },
   }),
 ): DepartmentRegistry {
   return new DepartmentRegistry([{ id: definition.id, definition, core }]);
@@ -161,7 +173,7 @@ export async function closeTestDb(): Promise<void> {
 
 /** Empties every table and gives the test department a fresh, active state row. Call in beforeEach. */
 export async function resetDb(db: Db = testDb()): Promise<void> {
-  await sql`TRUNCATE submission_units, recordings, signin_attempts, signup_phone_attempts, signup_idempotency, refresh_tokens, token_families, users, submission_events, submissions, strikes, blocks, alert_log, department_state, department_geometries RESTART IDENTITY CASCADE`.execute(
+  await sql`TRUNCATE submission_units, recordings, signin_attempts, signup_phone_attempts, signup_idempotency, refresh_tokens, token_families, users, submission_events, submissions, strikes, blocks, alert_log, department_state, department_geometries, grid3_states RESTART IDENTITY CASCADE`.execute(
     db,
   );
   await db
@@ -186,7 +198,7 @@ export async function setTestDepartmentState(
 export async function syncTestDepartments(ctx: Pick<AppContext, 'db' | 'departments'>): Promise<void> {
   const definitions = ctx.departments.all.map((d) => d.definition);
   const env = Object.fromEntries(definitions.map((d) => [d.apiKeyEnv, TEST_API_KEY]));
-  await syncDepartments(ctx.db, definitions, env);
+  await syncDepartments(ctx.db, definitions, env, { referenceLayer: testGrid3Layer });
 }
 
 /** Marks the startup check as passed "now", so the department is available (PRD §6.4). */

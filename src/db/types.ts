@@ -124,12 +124,20 @@ export interface DepartmentStateTable {
  */
 export interface DepartmentGeometriesTable {
   department_id: string;
-  /** Where the geometry came from, e.g. `custom:departments/bayelsa.geojson`. */
+  /** Where the geometry came from, e.g. `grid3:state:BY` or `custom`. */
   source: string;
   /** SHA-256 of the definition's geometry input: an unchanged definition is not rewritten. */
   source_hash: string;
   geom: ColumnType<unknown, never, never>;
   synced_at: Timestamp;
+}
+
+/** The GRID3 reference layer synced at boot, including states without a department. */
+export interface Grid3StatesTable {
+  code: string;
+  name: string;
+  dataset_version: string;
+  geom: ColumnType<unknown, never, never>;
 }
 
 export interface AlertLogTable {
@@ -232,6 +240,7 @@ export interface Database {
   blocks: BlocksTable;
   department_state: DepartmentStateTable;
   department_geometries: DepartmentGeometriesTable;
+  grid3_states: Grid3StatesTable;
   alert_log: AlertLogTable;
   users: UsersTable;
   token_families: TokenFamiliesTable;

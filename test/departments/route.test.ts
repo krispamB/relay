@@ -8,18 +8,28 @@ import {
   TEST_API_KEY,
   testDb,
   testDefinition,
+  testGrid3Layer,
 } from '../helpers/context.js';
 
-const west = testDefinition({ id: 'west', geometry: { geojson: squareGeoJson(3, 5, 0.125) } });
-const east = testDefinition({ id: 'east', geometry: { geojson: squareGeoJson(3.125, 5, 0.125) } });
+const west = testDefinition({
+  id: 'west',
+  geometry: { withinGrid3State: 'LA', geojson: squareGeoJson(3, 5, 0.125) },
+});
+const east = testDefinition({
+  id: 'east',
+  geometry: { withinGrid3State: 'LA', geojson: squareGeoJson(3.125, 5, 0.125) },
+});
 
 beforeEach(() => resetDb());
 afterAll(() => closeTestDb());
 
 async function sync() {
-  await syncDepartments(testDb(), [west, east], {
-    [west.apiKeyEnv]: TEST_API_KEY,
-  });
+  await syncDepartments(
+    testDb(),
+    [west, east],
+    { [west.apiKeyEnv]: TEST_API_KEY },
+    { referenceLayer: testGrid3Layer },
+  );
 }
 
 it('routes on either side of a shared edge, including the edge itself', async () => {
@@ -58,16 +68,21 @@ it('caps margins by accuracy and configuration and requires a positive margin ou
   await sync();
   const config = createRoutingConfig([west, east]);
   const fix = { lat: 4.997, lon: 3.2 };
-  expect(await routeFix(testDb(), fix, config)).toEqual({ kind: 'out_of_coverage' });
-  expect(await routeFix(testDb(), { ...fix, accuracyM: 300 }, config)).toEqual({ kind: 'out_of_coverage' });
+  expect(await routeFix(testDb(), fix, config)).toEqual({ kind: 'out_of_coverage', grid3State: 'LA' });
+  expect(await routeFix(testDb(), { ...fix, accuracyM: 300 }, config)).toEqual({
+    kind: 'out_of_coverage',
+    grid3State: 'LA',
+  });
   expect(
     await routeFix(testDb(), { ...fix, accuracyM: 800 }, createRoutingConfig([west, east], 300)),
   ).toEqual({
     kind: 'out_of_coverage',
+    grid3State: 'LA',
   });
   const noEastMargin = createRoutingConfig([west, { ...east, maxMarginM: 0 }]);
   expect(await routeFix(testDb(), { ...fix, accuracyM: 800 }, noEastMargin)).toEqual({
     kind: 'out_of_coverage',
+    grid3State: 'LA',
   });
   expect(await routeFix(testDb(), { ...fix, lat: 5.001 }, noEastMargin)).toEqual({
     kind: 'inside',
@@ -91,9 +106,11 @@ it('ignores inactive and paused departments for both inside and margin routing',
   for (const lon of [3.1, 3.2]) {
     expect(await routeFix(testDb(), { lat: 5.001, lon, accuracyM: 800 }, config)).toEqual({
       kind: 'out_of_coverage',
+      grid3State: 'LA',
     });
     expect(await routeFix(testDb(), { lat: 4.999, lon, accuracyM: 800 }, config)).toEqual({
       kind: 'out_of_coverage',
+      grid3State: 'LA',
     });
   }
 });

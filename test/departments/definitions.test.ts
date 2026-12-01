@@ -26,7 +26,7 @@ describe('parseDepartments', () => {
       priorityId: 3,
       maxMarginM: 0,
       alertWebhookEnv: undefined,
-      geometry: { kind: 'custom', tag: 'custom:inline', geojson: squareGeoJson(6.0, 4.5) },
+      geometry: { kind: 'custom', withinGrid3State: 'LA', geojson: squareGeoJson(6.0, 4.5) },
     });
   });
 
@@ -75,17 +75,32 @@ describe('parseDepartments', () => {
       type: 'FeatureCollection',
       features: [{ type: 'Feature', properties: {}, geometry: squareGeoJson(1, 2) }],
     };
-    const [d] = parseDepartments([testDefinitionInput({ geometry: { file: 'x/area.geojson' } })], {
-      readGeometryFile: (f) => {
-        expect(f).toBe('x/area.geojson');
-        return fc;
+    const [d] = parseDepartments(
+      [testDefinitionInput({ geometry: { file: 'x/area.geojson', withinGrid3State: 'LA' } })],
+      {
+        readGeometryFile: (f) => {
+          expect(f).toBe('x/area.geojson');
+          return fc;
+        },
       },
-    });
+    );
     expect(d!.geometry).toEqual({
       kind: 'custom',
-      tag: 'custom:x/area.geojson',
+      withinGrid3State: 'LA',
       geojson: squareGeoJson(1, 2),
     });
+  });
+
+  it('requires a claimed GRID3 state for custom coverage', () => {
+    expect(problems([testDefinitionInput({ geometry: { geojson: squareGeoJson(6, 4.5) } })])).toEqual([
+      'department "test-dept": custom geometry requires geometry.withinGrid3State as a two-letter uppercase GRID3 state code',
+    ]);
+  });
+
+  it('rejects a state reference combined with a custom file', () => {
+    expect(problems([testDefinitionInput({ geometry: { grid3State: 'BY', file: 'area.geojson' } })])).toEqual(
+      ['department "test-dept": geometry.grid3State cannot be combined with custom geometry fields'],
+    );
   });
 
   it('reports an unreadable geometry file', () => {

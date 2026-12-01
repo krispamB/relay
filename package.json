@@ -8,6 +8,7 @@
     "dev": "tsx watch src/main.ts",
     "migrate": "node dist/src/db/migrate.js",
     "migrate:dev": "tsx src/db/migrate.ts",
+    "grid3:import": "node --import tsx scripts/import-grid3.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "biome check .",
     "format": "biome check --write .",
