@@ -32,7 +32,12 @@ export const SosLocation = Type.Object(
 export const SosBody = Type.Object(
   {
     intakeCode: Type.Optional(
-      Type.String({ minLength: 1, maxLength: 64, description: 'Selects the configured demo intake only.' }),
+      Type.String({
+        minLength: 1,
+        maxLength: 64,
+        description:
+          'Accepted from old clients and ignored. The account alone decides whether an SOS is a demo.',
+      }),
     ),
     location: Type.Optional(SosLocation),
     address: Type.Optional(
@@ -101,7 +106,7 @@ export const SosResponses = {
     { error: ErrorObject, ...receiptFields },
     { description: 'An SOS from this account is already open; its receipt is returned.' },
   ),
-  410: errorResponse('Demo intake disabled.'),
+  410: errorResponse('Demo account only: the demo intake is switched off or not configured.'),
   422: Type.Object(
     { error: ErrorObject, fallbackPhone: Type.String() },
     {

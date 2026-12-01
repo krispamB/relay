@@ -172,7 +172,7 @@ export async function postSos(app: PublicApp, opts: PostOpts) {
  * Seeds a signed-in user and returns a sender bound to them, with a fresh access token per request.
  * The phone is unique unless `phone` is given (phones are unique per account).
  */
-export async function caller(h: Harness, opts: { phone?: string; fullName?: string } = {}) {
+export async function caller(h: Harness, opts: { phone?: string; fullName?: string; demo?: boolean } = {}) {
   const seeded = await seedUser(h.ctx, { fullName: NAME, ...opts });
   return {
     ...seeded,

@@ -19,6 +19,8 @@ export interface Caller {
   fullName: string;
   /** E.164, from sign-up. The callback number, and the subject of the per-phone limit and blocks. */
   phone: string;
+  /** Operator-set. Every SOS from a demo account goes to the demo intake (PRD §18.8). */
+  demo: boolean;
 }
 
 function toApiError(err: AuthError): ApiError {
@@ -35,12 +37,12 @@ export async function requireCaller(
     const auth = await requireUser(ctx, keys, req);
     const user = await ctx.db
       .selectFrom('users')
-      .select(['id', 'full_name', 'phone'])
+      .select(['id', 'full_name', 'phone', 'demo'])
       .where('id', '=', auth.userId)
       .executeTakeFirst();
     // Deleting a user cascades its families away, so this is a race with the deletion.
     if (!user) throw authErrors.sessionRevoked();
-    return { userId: user.id, fullName: user.full_name, phone: user.phone };
+    return { userId: user.id, fullName: user.full_name, phone: user.phone, demo: user.demo };
   } catch (err) {
     if (err instanceof AuthError) throw toApiError(err);
     throw err;
