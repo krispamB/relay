@@ -19,11 +19,13 @@ Everything here is tested against the in-repo mock Core only. **Nothing has been
 
 ## Quick start (Docker Compose)
 
-Needs Docker with Compose. This starts Postgres, the mock Core, a one-shot migration, and the relay with the example intakes from `intakes.example.json`.
+Needs Docker with Compose. This starts Postgres (with PostGIS), the mock Core, a one-shot migration, and the relay with the example intakes from `intakes.example.json` and the department definitions in `departments.local.json` (Bayelsa, pointed at the mock Core).
 
 ```sh
 docker compose up --build
 ```
+
+The database is Postgres 16 with PostGIS (`postgis/postgis:16-3.5-alpine`, amd64 only, emulated on arm64). A volume made by the older `postgres:16` image may not start under it: run `docker compose down -v` once to recreate it.
 
 | What | Where |
 |---|---|
@@ -124,7 +126,7 @@ npm run dev              # relay with file watching (reads the environment; see 
 npm run build && npm start   # compiled build, as in the Docker image
 ```
 
-**Tests and Postgres.** The suite starts one throwaway `postgres:16-alpine` container through Testcontainers, so **Docker must be running**. To use a database you already have instead, set `TEST_DATABASE_URL` (the tests empty its tables, so never point it at data you care about):
+**Tests and Postgres.** The suite starts one throwaway `postgis/postgis:16-3.5-alpine` container (Postgres 16, PostGIS 3.5, GEOS 3.14) through Testcontainers, so **Docker must be running**. The image is published for amd64 only; on an arm64 machine Docker runs it under emulation, which is slower but works. To use a database you already have instead, set `TEST_DATABASE_URL` (it needs the PostGIS extension available, and the tests empty its tables, so never point it at data you care about):
 
 ```sh
 TEST_DATABASE_URL=postgres://user:pass@localhost:5432/relay_test npm test
@@ -139,8 +141,8 @@ TEST_DATABASE_URL=postgres://user:pass@localhost:5432/relay_test npm test
 | Variable | Why it matters |
 |---|---|
 | `DATABASE_URL` | Required. The only stateful dependency. |
-| `RESGRID_API_BASE`, `RESGRID_API_KEY`, `RESGRID_API_KEY_EXPIRES_ON` | The Core instance and key. Core has no endpoint to read a key's expiry, so you must give the date; the relay warns at 30 and 7 days. |
-| `RESGRID_CALL_TYPE_NAME`, `RESGRID_PRIORITY_ID` | Must match Core exactly (the type name is case-sensitive). A mismatch makes the intake unavailable. |
+| `DEPARTMENTS_FILE` | The department definitions (default `departments.json`, in the image). See [Departments](#departments). |
+| One API key variable per department | Named by the definition's `apiKeyEnv` (for Bayelsa, `BAYELSA_CORE_API_KEY`). Must start with `rgk_`, 40 to 100 characters. The relay refuses to start without it. The old `RESGRID_*` variables are gone; if any is still set the relay logs a warning and ignores it. |
 | `INTAKES_JSON` or `INTAKES_FILE` | The intakes (see `intakes.example.json`). `INTAKES_JSON` wins when both are set. |
 | `PHONE_HASH_SECRET`, `ADMIN_TOKEN` | At least 32 bytes each (`openssl rand -hex 32`). Changing the first orphans existing phone strikes and blocks. |
 | `AUTH_TOKEN_SECRET` | Required, at least 32 bytes (`openssl rand -hex 32`). Auth is always on: the SOS routes need the signed-in user's access token. It signs access tokens and derives refresh tokens and live unit keys: changing it signs every user out. |
@@ -151,6 +153,25 @@ TEST_DATABASE_URL=postgres://user:pass@localhost:5432/relay_test npm test
 | `ALERT_WEBHOOK_URL` | Where alerts go. Unset means alerts are only logged. |
 | `RUN_JOBS` | `false` runs the HTTP servers only (jobs elsewhere). |
 | `UNIT_POLL_INTERVAL_S` | Seconds between `GetAllUnitStatuses` calls (default 10, at least 1). The relay reads units only while a caller is watching a `dispatched` SOS; one call covers every SOS in the department. |
+
+## Departments
+
+Each Resgrid department the relay serves has a **definition in the repo** ([PRD section 18.2](sos-relay-PRD.md#182-department-definitions)), reviewed in PRs and baked into the image: `departments.json` (production) and `departments.local.json` (docker-compose, Core = the mock). A definition holds:
+
+| Field | Notes |
+|---|---|
+| `id` | Stable slug, e.g. `bayelsa`. Stored with every SOS the department handles. |
+| `displayName`, `emergencyPhone` | Shown to callers (from a later release; the intake file still provides them today). |
+| `coreBaseUrl` | The department's Core, without `/api/v4`. |
+| `apiKeyEnv` | Name of the env var holding the department's Core API key. The key is never in the repo. |
+| `apiKeyExpiresOn` | `YYYY-MM-DD`. Core has no endpoint to read a key's expiry, so the definition gives it; the relay warns at 30 and 7 days. |
+| `callTypeName`, `priorityId` | Must match Core exactly (the type name is case-sensitive). A mismatch makes the intake unavailable. |
+| `maxMarginM`, `alertWebhookEnv` | Optional. Routing margin override and the env var holding a department alert webhook (used by later releases; a named webhook variable must be set). |
+| `geometry` | `{ "file": "departments/<id>.geojson" }`: a GeoJSON Polygon or MultiPolygon (or a one-feature collection of one), path relative to the definitions file. |
+
+At boot every instance **syncs** the definitions into PostGIS (`department_geometries`) under an advisory lock; an unchanged definition writes nothing. The relay **refuses to start** if a department's API key variable is missing or malformed, or its geometry is invalid and `ST_MakeValid` cannot repair it into a non-empty polygon (repairable geometry is stored repaired, with a warning naming the department). **Runtime state** (lifecycle `active` / `paused`, pause reason and time, last check result and time, field policy flags) is per department in `department_state`; a new department starts `active`. This release still serves **exactly one** department (it refuses to start with more): routing an SOS by location comes later (PRD section 18.4).
+
+Bayelsa's geometry (`departments/bayelsa.geojson`) is a rough placeholder outline until the GRID3 state boundaries arrive. **Before deploying, set the production values in `departments.json`** (Core base URL, call type, priority id, key expiry, emergency phone): they replace the old `RESGRID_*` variables, and the committed values are placeholders.
 
 ## Auth
 
@@ -176,12 +197,12 @@ Phone sign-in is always on. The same **access token** goes on `POST /v1/sos`, st
 Follows [PRD section 14](sos-relay-PRD.md#14-deployment-railway). The repo carries a multi-stage `Dockerfile` and `railway.json` (Dockerfile build, pre-deploy migration `node dist/src/db/migrate.js`, health check `/healthz`). Nothing here has been deployed yet.
 
 1. **Core first.** Do the Core-side setup below, so you have the key, call type name and priority id.
-2. **Create the project and a Postgres service.** Note the backup setting in step 8.
+2. **Create the project and a Postgres service.** The relay needs the **PostGIS** extension (migration 009 runs `CREATE EXTENSION postgis`): use a Postgres image that ships it, such as Railway's PostGIS template or `postgis/postgis:16-3.5`, and a database user allowed to create the extension. Note the backup setting in step 8.
 3. **Create the relay service from this repo.** Railway uses `railway.json`: builds the Dockerfile, runs the migration as a pre-deploy step (never at boot), and checks `/healthz`.
 4. **Set the variables** on the relay service (secrets as secret variables):
    - `DATABASE_URL` = reference to the Postgres service's `DATABASE_URL`.
    - `NODE_ENV=production`.
-   - `RESGRID_API_BASE`, `RESGRID_API_KEY`, `RESGRID_API_KEY_EXPIRES_ON`, `RESGRID_CALL_TYPE_NAME`, `RESGRID_PRIORITY_ID`.
+   - One API key per department, named by the definition's `apiKeyEnv` (`BAYELSA_CORE_API_KEY`). Core's base URL, call type, priority id and key expiry are in `departments.json`, not variables. Remove the old `RESGRID_*` variables.
    - `INTAKES_JSON` = the intakes array on one line. Do **not** set `INTAKES_FILE` (the image has no intakes file).
    - `CLIENT_IP_HEADER=x-real-ip` (Railway's edge sets it and does not send `X-Forwarded-For`).
    - `AUTH_TOKEN_SECRET`, `PHONE_HASH_SECRET`, `ADMIN_TOKEN`, and `ALERT_WEBHOOK_URL`.
@@ -200,9 +221,9 @@ Follows [PRD section 14](sos-relay-PRD.md#14-deployment-railway). The repo carri
 
 From [`integration.md` section 10](integration.md#10-core-side-setup-configuration-only); a department admin does this once in the Resgrid web UI:
 
-1. Create a call type named exactly as `RESGRID_CALL_TYPE_NAME` (for example `Public SOS`).
-2. Pick the call priority for SOS calls; note its numeric id (`RESGRID_PRIORITY_ID`). It is also visible through `GetAllCallPriorites`.
-3. Security, API Keys: create a key with scopes **`calls.create`, `calls.read`, `calls.update`, `units.read`, `reference.read`** only. Set the IP allowlist to the relay's egress IP. Set an expiry of 730 days or less and record the date as `RESGRID_API_KEY_EXPIRES_ON`.
+1. Create a call type named exactly as the definition's `callTypeName` (for example `Public SOS`).
+2. Pick the call priority for SOS calls; note its numeric id (the definition's `priorityId`). It is also visible through `GetAllCallPriorites`.
+3. Security, API Keys: create a key with scopes **`calls.create`, `calls.read`, `calls.update`, `units.read`, `reference.read`** only. Set the IP allowlist to the relay's egress IP. Set an expiry of 730 days or less and record the date as the definition's `apiKeyExpiresOn`.
 4. Review the new-call field policy ([integration.md section 7](integration.md#7-required-field-policy-get-callsgetnewcallfieldpolicy)). If it requires `what3words`, `incidentId` or `destinationPoi`, the relay cannot meet it and the intake stays unavailable.
 5. Confirm the department's managing user is allowed to create calls (true by default for a department admin).
 
@@ -251,9 +272,9 @@ One outbound webhook (`ALERT_WEBHOOK_URL`); body `{severity, code, text, referen
 
 | Code | Severity | Meaning | What to do |
 |---|---|---|---|
-| `delivery_paused` | critical | Core answered 401 or 403 to `SaveCall` or `SaveCallFile` (or an operator paused). No Core calls are made and new SOS get 503. If the 401/403 came during a caller's own request, that caller was answered 503 too and the SOS was marked `failed` (never delivered, even after resume; `GET /admin/v1/submissions/<reference>` shows `failure_reason: not sent: ...`). SOS already answered 202 `queued` wait, and fail at 30 minutes unless delivery resumes first. Repeats every 15 minutes while paused. | Find out why Core refuses the key: expired, revoked, wrong environment, relay egress IP not in the key's allowlist, or the key lacks `calls.create` / `calls.update` (403). Fix the key (a new key means updating `RESGRID_API_KEY` and redeploying). **Then** `POST /admin/v1/delivery/resume`. Do not resume before the key is fixed: repeated unrecognised keys can trip Core's lockout. |
+| `delivery_paused` | critical | Core answered 401 or 403 to `SaveCall` or `SaveCallFile` (or an operator paused). No Core calls are made and new SOS get 503. If the 401/403 came during a caller's own request, that caller was answered 503 too and the SOS was marked `failed` (never delivered, even after resume; `GET /admin/v1/submissions/<reference>` shows `failure_reason: not sent: ...`). SOS already answered 202 `queued` wait, and fail at 30 minutes unless delivery resumes first. Repeats every 15 minutes while paused. | Find out why Core refuses the key: expired, revoked, wrong environment, relay egress IP not in the key's allowlist, or the key lacks `calls.create` / `calls.update` (403). Fix the key (a new key means updating the department's key variable, e.g. `BAYELSA_CORE_API_KEY`, and redeploying). **Then** `POST /admin/v1/delivery/resume`. Do not resume before the key is fixed: repeated unrecognised keys can trip Core's lockout. |
 | `field_policy_unmeetable` | critical | Core's field policy requires `what3words`, `incidentId` or `destinationPoi`. The intake is unavailable. | Change the field policy in Resgrid. The next hourly check clears it. |
-| `core_reference_mismatch` | critical | The configured call type name or priority id was not found in Core. The intake is unavailable. | Fix `RESGRID_CALL_TYPE_NAME` / `RESGRID_PRIORITY_ID` or the data in Resgrid. |
+| `core_reference_mismatch` | critical | The configured call type name or priority id was not found in Core. The intake is unavailable. | Fix `callTypeName` / `priorityId` in the department's definition (`departments.json`) or the data in Resgrid. |
 | `intake_breaker_tripped` | critical | More than 30 SOS in 10 minutes (defaults): the whole intake refuses with 503. | Check for a flood or a hoax campaign; see the blocks API. It clears as the window passes. |
 | `submission_failed` | high | A submission ended `failed`, for example it was not delivered within 30 minutes. The caller was told, and should have phoned. | Look it up with `GET /admin/v1/submissions/<reference>`; find why Core was unreachable. |
 | `core_rejected_call` | high | Core rejected a `SaveCall` with a 4xx; it is not retried. A message like `Required call fields are missing: ...` is a field-policy problem. | Fix the Core configuration or the relay mapping; this is a configuration problem or a relay bug. |
@@ -276,7 +297,7 @@ The attach worker (`recordings` job) sends each stored recording to Core with `S
 None of this is done. Do not point a public app at this relay until each item is ticked.
 
 1. **Live checklist against a real Core.** [`scripts/live-checklist.ts`](scripts/live-checklist.ts) automates [`integration.md` section 11](integration.md#11-integration-test-checklist) against a real Resgrid **test** department. It **creates real pending calls** in the department the key belongs to, and Core's API offers the relay no way to delete them, so you must close or delete them by hand. It needs an explicit flag:
-   It reads `RESGRID_API_BASE`, `RESGRID_API_KEY`, `RESGRID_CALL_TYPE_NAME` and `RESGRID_PRIORITY_ID` from the shell, or from `.env` in the repo root (the shell wins):
+   It reads Core's base URL, the call type and the priority id from the department's definition (`departments.json`, or `DEPARTMENTS_FILE`; pick one with `--department <id>` when several are defined), and the key from the env var the definition names, from the shell or from `.env` in the repo root (the shell wins):
    ```sh
    npm run live-checklist -- --yes-create-test-calls                    # interactive: asks you to dispatch, close, delete, paste throwaway keys
    npm run live-checklist -- --yes-create-test-calls --no-interactive   # skips every item that needs a human

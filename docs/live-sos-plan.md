@@ -4,7 +4,7 @@
 |---|---|
 | **Status** | Agreed in a design review on 2026-11-22. Built on `feat/live-sos` (slices 1–9; work split in `live-sos-seams.md`). Not yet run against a real Core. |
 | **Replaces** | The device-token and attestation model of `app-api-contract.md` and `attestation-contract.md`, and email sign-in in `auth-contract.md`. |
-| **Core facts** | `sos-app-PRD.md` §15 (Core as of 2026-11-19) and the v4 OpenAPI document at `{RESGRID_API_BASE}/swagger/v4/swagger.json`. Where this plan and Core disagree, Core wins and this plan is fixed. |
+| **Core facts** | `sos-app-PRD.md` §15 (Core as of 2026-11-19) and the v4 OpenAPI document at `{coreBaseUrl}/swagger/v4/swagger.json`. Where this plan and Core disagree, Core wins and this plan is fixed. |
 
 The relay keeps doing what it does today (authenticate the caller, create a pending call in Core,
 track it), with four changes:

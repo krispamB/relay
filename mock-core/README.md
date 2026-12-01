@@ -31,7 +31,7 @@ fields are `UnitId`, `Type`, `State` (the status text), `DestinationType` (1 sta
 `DestinationId`, `Latitude`, `Longitude` and `Timestamp`. An empty list is HTTP 200 with `Status: "not_found"`.
 In-process, `control.setUnitStatuses(rows)` moves a unit between polls.
 
-Point the relay at it: `RESGRID_API_BASE=http://mock-core:4010`, `RESGRID_API_KEY=<same key>`.
+Point the relay at it: a department definition with `"coreBaseUrl": "http://mock-core:4010"` (see `departments.local.json`) and its key variable set to the same key.
 
 ## Control endpoints
 
