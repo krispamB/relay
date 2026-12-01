@@ -11,6 +11,8 @@
  * units belong to one committed state even while the poller writes.
  */
 import type { Db } from '../db/index.js';
+import type { DepartmentRegistry } from '../departments/registry.js';
+import type { Intakes } from '../intakes.js';
 import { buildSnapshot, type LiveSnapshot, type RecordingView } from './snapshot.js';
 
 async function read(
@@ -18,6 +20,8 @@ async function read(
   submissionId: string,
   userId: string | undefined,
   now: Date,
+  departments: DepartmentRegistry,
+  intakes: Intakes,
 ): Promise<(LiveSnapshot & { userId: string }) | null> {
   return db
     .transaction()
@@ -29,6 +33,8 @@ async function read(
           'id',
           'user_id',
           'reference',
+          'department_id',
+          'intake_code',
           'status',
           'accepted_at',
           'live_version',
@@ -42,6 +48,8 @@ async function read(
       if (userId !== undefined) q = q.where('user_id', '=', userId);
       const sub = await q.executeTakeFirst();
       if (!sub) return null;
+      const department = sub.department_id ? departments.get(sub.department_id)?.definition : undefined;
+      const intake = sub.department_id ? undefined : intakes.get(sub.intake_code);
 
       const last = await trx
         .selectFrom('submission_events')
@@ -77,6 +85,8 @@ async function read(
             liveLat: sub.live_lat,
             liveLon: sub.live_lon,
             liveAt: sub.live_at,
+            departmentName: department?.displayName ?? intake?.displayName ?? '',
+            emergencyPhone: department?.emergencyPhone ?? intake?.emergencyPhone ?? '',
           },
           recording: (rec?.status ?? 'none') satisfies RecordingView,
           units: units.map((u) => ({
@@ -103,8 +113,10 @@ export async function readSnapshot(
   submissionId: string,
   userId: string,
   now: Date,
+  departments: DepartmentRegistry,
+  intakes: Intakes,
 ): Promise<LiveSnapshot | null> {
-  const found = await read(db, submissionId, userId, now);
+  const found = await read(db, submissionId, userId, now, departments, intakes);
   if (!found) return null;
   const { userId: _owner, ...snapshot } = found;
   return snapshot;
@@ -115,6 +127,8 @@ export async function readSnapshotById(
   db: Db,
   submissionId: string,
   now: Date,
+  departments: DepartmentRegistry,
+  intakes: Intakes,
 ): Promise<(LiveSnapshot & { userId: string }) | null> {
-  return read(db, submissionId, undefined, now);
+  return read(db, submissionId, undefined, now, departments, intakes);
 }

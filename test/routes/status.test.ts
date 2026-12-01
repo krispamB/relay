@@ -1,8 +1,11 @@
+import { Writable } from 'node:stream';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildPublicApp } from '../../src/app.js';
 import { MINUTE } from '../../src/clock.js';
 import type { SubmissionStatus } from '../../src/db/types.js';
 import { newReceiptId } from '../../src/ids.js';
+import type { Logger } from '../../src/logger.js';
+import { createLogger } from '../../src/logger.js';
 import { METRICS, type Metrics } from '../../src/metrics.js';
 import { insertSubmission } from '../delivery/fixtures.js';
 import { closeTestDb, createTestContext, resetDb, testConfig, unusedCore } from '../helpers/context.js';
@@ -20,7 +23,7 @@ class CountingMetrics implements Metrics {
   set(): void {}
 }
 
-async function setup(limit?: number) {
+async function setup(limit?: number, log?: Logger) {
   const metrics = new CountingMetrics();
   const base = testConfig();
   const ctx = createTestContext({
@@ -28,6 +31,7 @@ async function setup(limit?: number) {
     metrics,
     config:
       limit === undefined ? base : { ...base, limits: { ...base.limits, statusPollMinIntervalS: limit } },
+    ...(log ? { log } : {}),
   });
   const app = await buildPublicApp(ctx);
   const owner = await seedUser(ctx);
@@ -49,6 +53,29 @@ async function setup(limit?: number) {
 }
 
 describe('GET /v1/sos/:receiptId/status', () => {
+  it('logs a sanitized X-App-Version on every request and accepts missing or unusual values', async () => {
+    let output = '';
+    const destination = new Writable({
+      write(chunk, _encoding, callback) {
+        output += chunk.toString();
+        callback();
+      },
+    });
+    const log = createLogger('info', destination);
+    const { poll, submit, app, owner } = await setup(0, log);
+    const id = await submit();
+    const response = await app.inject({
+      method: 'GET',
+      url: `/v1/sos/${id}/status`,
+      headers: { authorization: `Bearer ${owner.token()}`, 'x-app-version': 'odd\u007fversion' },
+    });
+    expect(response.statusCode).toBe(200);
+    expect((await poll(id)).statusCode).toBe(200);
+    expect(output).toContain('"appVersion":"oddversion"');
+    expect(output).toContain('"appVersion":null');
+    await app.close();
+    log.flush();
+  });
   it.each(['queued', 'received', 'dispatched', 'closed', 'failed'] as const)(
     '200 for status %s',
     async (s) => {
@@ -61,6 +88,8 @@ describe('GET /v1/sos/:receiptId/status', () => {
         version: 0,
         receiptId: id,
         status: s,
+        departmentName: 'Test Fire Service',
+        emergencyPhone: '112',
         reference: expect.stringMatching(/^SOS-/),
         updatedAt: ctx.clock.now().toISOString(),
         recording: { status: 'none' },
@@ -73,6 +102,8 @@ describe('GET /v1/sos/:receiptId/status', () => {
     const { poll, submit } = await setup();
     const res = await poll(await submit('dispatched'));
     expect(Object.keys(res.json()).sort()).toEqual([
+      'departmentName',
+      'emergencyPhone',
       'receiptId',
       'recording',
       'reference',
@@ -128,6 +159,20 @@ describe('GET /v1/sos/:receiptId/status', () => {
         updatedAt: ctx.clock.now().toISOString(),
       },
     ]);
+  });
+
+  it('uses the demo intake contact details for demo SOS snapshots', async () => {
+    const { poll, ctx, owner } = await setup(0);
+    const id = newReceiptId(ctx.clock.now().getTime());
+    await insertSubmission(ctx.db, ctx.clock.now(), {
+      id,
+      is_demo: true,
+      intake_code: 'DEMO-DEPT',
+      department_id: null,
+    });
+    await ctx.db.updateTable('submissions').set({ user_id: owner.user.id }).where('id', '=', id).execute();
+    const body = (await poll(id)).json();
+    expect(body).toMatchObject({ departmentName: 'Demo Department', emergencyPhone: '000-DEMO' });
   });
 
   it('never calls Core (unusedCore throws on any call)', async () => {

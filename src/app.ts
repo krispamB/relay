@@ -14,6 +14,7 @@ import { authPlugin } from './auth/plugin.js';
 import { MINUTE } from './clock.js';
 import type { AppContext } from './context.js';
 import { ApiError, errors, safeError } from './errors.js';
+import { sanitizeAppVersion } from './live/snapshot.js';
 import type { LiveOptions } from './live/socket.js';
 import { METRICS } from './metrics.js';
 import { intakeRoutes } from './routes/intake.js';
@@ -179,6 +180,15 @@ export async function buildPublicApp(ctx: AppContext, options: PublicAppOptions 
     // Keep the request gate ahead of database work. Coverage refusals leave no hit in the quota.
     const hit = sosRequestHits.get(req);
     if (hit && reply.statusCode === 422) ipLimiter.refund(hit.ip, hit.at);
+    req.log.info(
+      {
+        method: req.method,
+        url: req.url,
+        statusCode: reply.statusCode,
+        appVersion: sanitizeAppVersion(req.headers['x-app-version']),
+      },
+      'request completed',
+    );
   });
 
   app.get('/healthz', { schema: { hide: true } }, async (_req, reply) => {

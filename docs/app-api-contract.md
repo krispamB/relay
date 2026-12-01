@@ -78,6 +78,7 @@ Three companion files:
 | Pinning | Pin the public keys (SPKI SHA-256) of the **Let's Encrypt roots ISRG Root X1 and ISRG Root X2**, one as primary and one as backup. Do **not** pin the relay's own certificate. |
 | Format | JSON for HTTP bodies unless noted. Send `Content-Type: application/json` with JSON requests. Responses are `application/json; charset=utf-8` unless noted. |
 | Credentials | The user's **access token** (`Authorization: Bearer`) on `POST /v1/sos`, status, recording, and on the live WebSocket (upgrade header or in-band `auth`). |
+| App version | Send `X-App-Version` on any request when available. The relay records it for diagnostics; it does not enforce a minimum version. Missing or empty values are accepted. |
 | Unknown fields | A request body with a field the relay does not know is refused with 400. Send only the fields listed here. |
 | Body size | At most 16 384 bytes for JSON request bodies. Recording upload: at most 400 000 bytes (400 KB) raw audio. Larger bodies get 413. |
 | Times | RFC 3339 / ISO 8601 in UTC. |
@@ -435,6 +436,8 @@ Relay → app: `{ "type": "state", … }` with:
   "receiptId": "sos_01J…",
   "reference": "SOS-7KQ2",
   "status": "dispatched",
+  "departmentName": "Lagos Fire and Rescue Service",
+  "emergencyPhone": "112",
   "updatedAt": "2026-11-22T09:14:05Z",
   "recording": { "status": "attached" },
   "units": [
@@ -455,6 +458,8 @@ Relay → app: `{ "type": "state", … }` with:
 |---|---|
 | `version` | Monotonic; from `submissions.live_version`. **Replace state when `version` increases; ignore older.** |
 | `status` | Same enum as the receipt ([§8](#8-what-each-sos-status-means)). |
+| `departmentName` | Display name of the department handling this SOS. For a demo SOS, this is the demo intake's display name. |
+| `emergencyPhone` | Callback/emergency number for the handling department. For a demo SOS, this is the demo intake's number. |
 | `recording.status` | `none`, `pending`, `attached`, or `dropped` (last recording). |
 | `units` | Only when `status` is `dispatched`. Unit **type**, status text, coordinates, straight-line `distanceM` (no names or call signs). Empty until a unit's Core destination is this call; until then the UI shows waiting copy (see plan D12). |
 | `distanceM` | Haversine from caller's live location if under 2 minutes old, else incident location, else omitted. |

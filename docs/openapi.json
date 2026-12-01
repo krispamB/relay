@@ -813,6 +813,8 @@
                     "receiptId",
                     "reference",
                     "status",
+                    "departmentName",
+                    "emergencyPhone",
                     "updatedAt",
                     "recording",
                     "units"
@@ -867,6 +869,12 @@
                           ]
                         }
                       ]
+                    },
+                    "departmentName": {
+                      "type": "string"
+                    },
+                    "emergencyPhone": {
+                      "type": "string"
                     },
                     "updatedAt": {
                       "format": "date-time",

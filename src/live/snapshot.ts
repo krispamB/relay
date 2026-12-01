@@ -22,6 +22,8 @@ export interface SnapshotInput {
     liveLat: number | null;
     liveLon: number | null;
     liveAt: Date | null;
+    departmentName: string;
+    emergencyPhone: string;
   };
   /** Status of the highest-seq recording, or `none`. */
   recording: RecordingView;
@@ -33,6 +35,19 @@ export interface SnapshotInput {
     lon: number | null;
     statusAt: Date | null;
   }>;
+}
+
+/** Request header values are informational only and must never affect request handling. */
+export function sanitizeAppVersion(value: string | string[] | undefined): string | null {
+  const raw = Array.isArray(value) ? value[0] : value;
+  if (raw === undefined) return null;
+  return [...raw]
+    .filter((char) => {
+      const code = char.charCodeAt(0);
+      return !(code <= 0x1f || code === 0x7f);
+    })
+    .join('')
+    .slice(0, 64);
 }
 
 export interface LiveUnit {
@@ -52,6 +67,8 @@ export interface LiveSnapshot {
   receiptId: string;
   reference: string;
   status: SubmissionStatus;
+  departmentName: string;
+  emergencyPhone: string;
   updatedAt: string;
   recording: { status: RecordingView };
   units: LiveUnit[];
@@ -84,6 +101,8 @@ export const LiveSnapshotSchema = Type.Object(
     receiptId: Type.String(),
     reference: Type.String(),
     status: SubmissionStatusSchema,
+    departmentName: Type.String(),
+    emergencyPhone: Type.String(),
     updatedAt: Type.String({ format: 'date-time' }),
     recording: Type.Object({ status: RecordingStatusSchema }, { additionalProperties: false }),
     units: Type.Array(LiveUnitSchema),
@@ -140,6 +159,8 @@ export function buildSnapshot(input: SnapshotInput, now: Date): LiveSnapshot {
     receiptId: input.submission.id,
     reference: input.submission.reference,
     status: input.submission.status,
+    departmentName: input.submission.departmentName,
+    emergencyPhone: input.submission.emergencyPhone,
     updatedAt: input.submission.updatedAt.toISOString(),
     recording: { status: input.recording },
     units,

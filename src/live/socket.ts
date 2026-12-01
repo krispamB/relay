@@ -196,7 +196,13 @@ export class LiveHub {
           const offer: Offer = state.refresh ? 'refresh' : 'push';
           state.again = false;
           state.refresh = false;
-          const found = await readSnapshotById(this.ctx.db, submissionId, this.ctx.clock.now());
+          const found = await readSnapshotById(
+            this.ctx.db,
+            submissionId,
+            this.ctx.clock.now(),
+            this.ctx.departments,
+            this.ctx.intakes,
+          );
           const subscribers = this.bySubmission.get(submissionId);
           if (!subscribers) break;
           if (!found) {
@@ -449,7 +455,14 @@ export class LiveSocket {
       this.lastVersion = -1;
     }
     const now = this.ctx.clock.now();
-    const snapshot = await readSnapshot(this.ctx.db, receiptId, this.userId!, now);
+    const snapshot = await readSnapshot(
+      this.ctx.db,
+      receiptId,
+      this.userId!,
+      now,
+      this.ctx.departments,
+      this.ctx.intakes,
+    );
     if (this.closed) return;
     if (!snapshot) return this.close(CLOSE.notFound, 'not found');
     if (!FINAL_STATUSES.includes(snapshot.status)) await watchSubmission(this.ctx.db, receiptId, now);
