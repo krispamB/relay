@@ -603,7 +603,7 @@ TypeScript strict, ES modules, Node 22, npm. Fastify 5. TypeBox schemas, with an
 | R7 | Unverified phone numbers | The per-phone limit and manual phone blocks can be dodged by typing another number, and a stranger's number can be given in hoaxes. That is why phone strikes only raise an alert for an operator to judge, and never block automatically (§9.2). |
 | R8 | Shared static egress IP | See §14. |
 | R9 | ~~Single department~~ | Addressed by §18. |
-| R10 | GRID3 license | The license and attribution terms for the GRID3 Operational State Boundaries dataset are unconfirmed. Ward v3.0 is CC BY-SA 4.0, and the coverage bundle redistributes geometry to apps. Confirm before launch. |
+| R10 | GRID3 license | **Resolved (#7):** GRID3 NGA – Operational State Boundaries is CC BY 4.0 (no ShareAlike), so redistributing simplified geometry to apps is fine. Attribution is required in the README and the app: `State boundaries: GRID3 NGA – Operational State Boundaries (GRID3, eHealth Africa), CC BY 4.0`. Source download, URL and checksum: `data/grid3/SOURCE.md`. |
 | R11 | Operational boundaries | GRID3 boundaries are not government-validated. Disputed border communities are handled with a custom polygon (§18.2). |
 | R12 | Margin tuning | The 2 km default `MAX_MARGIN_M` should be checked against pilot `accuracyM` data near department edges. |
 
