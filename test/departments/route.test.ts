@@ -30,6 +30,8 @@ async function sync() {
     { [west.apiKeyEnv]: TEST_API_KEY },
     { referenceLayer: testGrid3Layer },
   );
+  // New departments boot inactive and cover nothing; routing is about activated ones.
+  await testDb().updateTable('department_state').set({ lifecycle: 'active' }).execute();
 }
 
 it('routes on either side of a shared edge, including the edge itself', async () => {
