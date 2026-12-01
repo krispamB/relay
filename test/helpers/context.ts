@@ -55,7 +55,7 @@ export function testDefinitionInput(overrides: Record<string, unknown> = {}): Re
     apiKeyExpiresOn: '2028-01-01',
     callTypeName: 'Public SOS',
     priorityId: 3,
-    geometry: { geojson: squareGeoJson(3.25, 6.5, 0.25) },
+    geometry: { geojson: squareGeoJson(6.0, 4.5) },
     ...overrides,
   };
 }
@@ -67,7 +67,9 @@ export function testDefinition(overrides: Record<string, unknown> = {}): Departm
 /** The test department, served by `core`. */
 export function testDepartments(
   core: CoreClient = unusedCore(),
-  definition: DepartmentDefinition = testDefinition(),
+  definition: DepartmentDefinition = testDefinition({
+    geometry: { geojson: squareGeoJson(3.25, 6.5, 0.25) },
+  }),
 ): DepartmentRegistry {
   return new DepartmentRegistry([{ id: definition.id, definition, core }]);
 }

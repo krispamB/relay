@@ -23,6 +23,8 @@ function sub(overrides: Partial<MappingSubmission> = {}): MappingSubmission {
     lat: null,
     lon: null,
     accuracy_m: null,
+    routed_how: null,
+    routed_outside_m: null,
     location_captured_at: null,
     location_source: null,
     address: null,

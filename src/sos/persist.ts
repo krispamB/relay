@@ -12,10 +12,9 @@ import { sql } from 'kysely';
 import type { AppContext } from '../context.js';
 import { type Db, isUniqueViolation } from '../db/index.js';
 import { OPEN_STATUSES, type Submission } from '../db/types.js';
-import { soleDepartment } from '../departments/registry.js';
+import { type RoutedFix, type RoutingConfig, routeFix } from '../departments/route.js';
 import { getDepartmentState, type UnavailableReason, unavailableReason } from '../departments/state.js';
 import { newReceiptId, newReference } from '../ids.js';
-import type { Intake } from '../intakes.js';
 import { INLINE_HOLD_US } from './budget.js';
 import { checkSosLimits, type LimitHit } from './limits.js';
 import type { SosContent } from './validate.js';
@@ -65,7 +64,7 @@ export interface PersistInput {
   phone: string;
   phoneHash: string;
   idempotencyKey: string;
-  intake: Intake;
+  intake: { code: string; demo: true } | { code: string; demo: false; routing: RoutingConfig };
   content: SosContent;
   /** The relay's fixed nature text (SOS_NATURE_TEXT). */
   natureLabel: string;
@@ -77,7 +76,8 @@ export type PersistOutcome =
   | { kind: 'replay'; row: Submission }
   | { kind: 'open'; row: Submission }
   | { kind: 'limited'; hit: LimitHit }
-  | { kind: 'unavailable'; reason: UnavailableReason };
+  | { kind: 'unavailable'; reason: UnavailableReason }
+  | { kind: 'out_of_coverage' };
 
 export async function persistSubmission(ctx: AppContext, input: PersistInput): Promise<PersistOutcome> {
   for (let attempt = 1; ; attempt++) {
@@ -124,6 +124,15 @@ async function persistOnce(ctx: AppContext, input: PersistInput): Promise<Persis
     const open = await findOpenSubmission(trx, userId, intake.demo);
     if (open) return { kind: 'open', row: open };
 
+    const loc = content.location;
+    let routed: RoutedFix | null = null;
+    if (!intake.demo) {
+      if (!loc) throw new Error('a validated real SOS must have a location');
+      const result = await routeFix(trx, loc, intake.routing);
+      if (result.kind === 'out_of_coverage') return result;
+      routed = result;
+    }
+
     const now = ctx.clock.now();
 
     // Step 9.
@@ -141,8 +150,8 @@ async function persistOnce(ctx: AppContext, input: PersistInput): Promise<Persis
     );
     if (hit) return { kind: 'limited', hit };
 
-    // The department that handles a real SOS for life (PRD §18.4). Routing by location is issue #9.
-    const departmentId = intake.demo ? null : soleDepartment(ctx).id;
+    // The department that handles a real SOS for life (PRD §18.4).
+    const departmentId = routed?.departmentId ?? null;
 
     // Step 10. The demo intake is not affected by availability (PRD §6.3, §6.4).
     if (departmentId !== null) {
@@ -151,7 +160,6 @@ async function persistOnce(ctx: AppContext, input: PersistInput): Promise<Persis
     }
 
     // Step 11: committed as queued before any Core call (PRD §8.1).
-    const loc = content.location;
     const row = await trx
       .insertInto('submissions')
       .values({
@@ -160,6 +168,9 @@ async function persistOnce(ctx: AppContext, input: PersistInput): Promise<Persis
         idempotency_key: input.idempotencyKey,
         intake_code: intake.code,
         department_id: departmentId,
+        routed_how: routed?.kind ?? null,
+        routed_outside_m: routed?.kind === 'margin' ? routed.outsideM : null,
+        routing_version: intake.demo ? null : intake.routing.version,
         is_demo: intake.demo,
         reference: newReference(),
         status: 'queued',

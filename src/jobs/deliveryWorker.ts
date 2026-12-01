@@ -1,8 +1,8 @@
 /**
  * Delivery worker. sos-relay-PRD.md §8.1 steps 4 and 5, §8.3, §8.4, §11.2, §11.3.
  *
- * Each pass: fail submissions past the 30-minute hard stop (even while paused), then, unless delivery
- * is paused, deliver due submissions oldest first, one at a time; then refresh the queue gauges.
+ * Each pass: fail submissions past the 30-minute hard stop, then deliver due submissions from the
+ * shared queue oldest first, one at a time. Paused departments' rows wait until resume.
  */
 import { sql } from 'kysely';
 import { ALERT_CODES } from '../alerts.js';
@@ -39,12 +39,8 @@ export async function runDeliveryPass(ctx: AppContext): Promise<void> {
       code: ALERT_CODES.deliveryPaused,
       message: `SOS delivery is paused${state.paused_reason ? `: ${state.paused_reason}` : ''}. Resume through the admin API once the key is fixed.`,
     });
-    // Demo submissions never touch Core, so the pause does not hold them back.
-    await deliverDue(ctx, true);
-  } else {
-    await deliverDue(ctx, false);
   }
-
+  await deliverDue(ctx);
   await updateGauges(ctx);
 }
 
@@ -79,29 +75,30 @@ async function failExpired(ctx: AppContext): Promise<void> {
   }
 }
 
-/** Due queued submissions, oldest first, strictly one at a time. Stops as soon as delivery pauses. */
-async function deliverDue(ctx: AppContext, demoOnly: boolean): Promise<void> {
-  let query = ctx.db
-    .selectFrom('submissions')
-    .select('id')
-    .where('status', '=', 'queued')
-    .where((eb) => eb.or([eb('next_attempt_at', 'is', null), eb('next_attempt_at', '<=', ctx.clock.now())]))
-    .orderBy('accepted_at')
-    .orderBy('id')
-    .limit(BATCH);
-  if (demoOnly) query = query.where('is_demo', '=', true);
-  const due = await query.execute();
+// Keep the shared worker and batching until #11. Select rows whose Core is available to the worker.
+async function deliverDue(ctx: AppContext): Promise<void> {
+  const departmentIds = ctx.departments.all.map((department) => department.id);
+  const due = await ctx.db
+    .selectFrom('submissions as s')
+    .leftJoin('department_state as d', 'd.department_id', 's.department_id')
+    .select('s.id')
+    .where('s.status', '=', 'queued')
+    .where((eb) =>
+      eb.or([eb('s.next_attempt_at', 'is', null), eb('s.next_attempt_at', '<=', ctx.clock.now())]),
+    )
+    .where((eb) =>
+      eb.or([
+        eb('s.is_demo', '=', true),
+        eb.and([eb('d.department_id', 'in', departmentIds), eb('d.lifecycle', '!=', 'paused')]),
+      ]),
+    )
+    .orderBy('s.accepted_at')
+    .orderBy('s.id')
+    .limit(BATCH)
+    .execute();
 
   for (const { id } of due) {
-    const outcome = await attemptDelivery(ctx, id, { dueOnly: true });
-    if (
-      outcome === 'queued' &&
-      !demoOnly &&
-      isPaused(await getDepartmentState(ctx.db, soleDepartment(ctx).id))
-    ) {
-      ctx.log.warn('delivery paused during a worker pass; stopping');
-      return;
-    }
+    await attemptDelivery(ctx, id, { dueOnly: true });
   }
 }
 

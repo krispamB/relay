@@ -2,8 +2,8 @@
  * Validation and sanitising of an SOS body. sos-relay-PRD.md §7.4, §13.3; docs/live-sos-plan.md §3.2.
  *
  * Split in two, because of the order of checks:
- * - `validateStatic` depends only on the request itself. It runs at step 3.
- * - `validateContent` depends on the clock and the Core field policy. It runs after the replay and
+ * - `validateStatic` checks the input without using the clock. It runs at step 3.
+ * - `validateContent` depends on the clock and the intake kind. It runs after the replay and
  *   open-SOS checks (steps 6 and 7), so a retry of an accepted SOS still gets its receipt when, say,
  *   its location has since gone stale.
  *
@@ -33,7 +33,6 @@ export interface Location {
 
 /** The request after step 3: address sanitised, location statically sound or absent. */
 export interface StaticSos {
-  intakeCode: string;
   address: string | null;
   /** Passed the range and 0,0 checks; freshness is checked later. */
   location: Location | null;
@@ -86,11 +85,11 @@ export function locationIsFresh(capturedAt: Date, now: Date): boolean {
   return age <= MAX_LOCATION_AGE_MS && age >= -LOCATION_CLOCK_SKEW_MS;
 }
 
-const noUsableLocation = () =>
-  errors.badRequest('location_invalid', 'The location is not usable and no address was given.');
+const noUsableLocation = () => errors.badRequest('location_invalid', 'The location is not usable.');
+const locationRequired = () => errors.badRequest('location_required', 'A real SOS requires a location.');
 
 /** Step 3. Throws an ApiError 400. */
-export function validateStatic(body: SosBody): StaticSos {
+export function validateStatic(body: SosBody, demo: boolean): StaticSos {
   const address = sanitizeField(body.address, MAX_ADDRESS, 'address_too_long');
 
   let location: Location | null = null;
@@ -105,33 +104,24 @@ export function validateStatic(body: SosBody): StaticSos {
         capturedAt: new Date(body.location.capturedAt),
         source: body.location.source,
       };
-    } else if (address === null) {
+    } else if (!demo || address === null) {
       throw noUsableLocation();
     }
   }
-  if (location === null && address === null) {
+  if (demo && location === null && address === null) {
     throw errors.badRequest('address_required', 'An address is required when there is no location.');
   }
 
-  return { intakeCode: body.intakeCode, address, location };
+  return { address, location };
 }
 
-/**
- * After step 7: location freshness against the clock, and the Core field policy's `geolocation`
- * requirement (PRD §13.3). Throws an ApiError 400.
- */
-export function validateContent(
-  sos: StaticSos,
-  now: Date,
-  policy: { requiredLocation: boolean },
-): SosContent {
+/** After step 7: check freshness and require a fix for a real SOS (PRD §18.4). */
+export function validateContent(sos: StaticSos, now: Date, demo: boolean): SosContent {
   let location = sos.location;
   if (location && !locationIsFresh(location.capturedAt, now)) {
-    if (sos.address === null) throw noUsableLocation();
+    if (!demo || sos.address === null) throw noUsableLocation();
     location = null;
   }
-  if (location === null && policy.requiredLocation) {
-    throw errors.badRequest('location_required', 'This service needs a location with every SOS.');
-  }
+  if (location === null && !demo) throw locationRequired();
   return { ...sos, location };
 }

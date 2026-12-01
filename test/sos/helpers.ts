@@ -4,11 +4,13 @@ import { pino } from 'pino';
 import { buildPublicApp, type PublicApp } from '../../src/app.js';
 import type { Config, Limits } from '../../src/config.js';
 import type { CoreClient } from '../../src/core/types.js';
+import type { DepartmentRegistry } from '../../src/departments/registry.js';
 import type { Labels, MetricName, Metrics } from '../../src/metrics.js';
 import type { SaveResult } from '../delivery/fixtures.js';
 import {
   createTestContext,
   markHealthy,
+  syncTestDepartments,
   TEST_INTAKE_CODE,
   type TestContext,
   testConfig,
@@ -105,6 +107,7 @@ export interface Harness {
 export async function harness(
   opts: {
     core?: CoreClient;
+    departments?: DepartmentRegistry;
     limits?: Partial<Limits>;
     config?: Partial<Config>;
     log?: TestContext['log'];
@@ -117,8 +120,10 @@ export async function harness(
     config: { ...base, limits: { ...base.limits, ...opts.limits } },
     metrics,
     ...(opts.core ? { core: opts.core } : {}),
+    ...(opts.departments ? { departments: opts.departments } : {}),
     ...(opts.log ? { log: opts.log } : {}),
   });
+  await syncTestDepartments(ctx);
   if (opts.healthy !== false) await markHealthy(ctx);
   const app = await buildPublicApp(ctx);
   return { ctx, app, metrics };

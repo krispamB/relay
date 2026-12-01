@@ -9,31 +9,35 @@ export const SosLocation = Type.Object(
   {
     lat: Type.Number({ description: 'Latitude in degrees, -90 to 90.' }),
     lon: Type.Number({ description: 'Longitude in degrees, -180 to 180.' }),
-    accuracyM: Type.Optional(Type.Number({ description: 'Horizontal accuracy in metres.' })),
+    accuracyM: Type.Optional(
+      Type.Number({ description: 'Horizontal accuracy in metres. If omitted, the routing margin is zero.' }),
+    ),
     capturedAt: Type.String({
       format: 'date-time',
-      description: 'When the fix was taken (RFC 3339). At most 10 minutes old and not in the future.',
+      description:
+        'When the fix was taken (RFC 3339). At most 10 minutes old, with 30 seconds of clock skew allowed.',
     }),
     source: Type.Union([Type.Literal('gps'), Type.Literal('network'), Type.Literal('last_known')]),
   },
   {
     additionalProperties: false,
-    description:
-      'A location that is out of range, 0,0, stale or in the future is dropped when an address is given, and is a 400 otherwise.',
+    description: 'Real SOS requires a usable fix. Demo SOS may use an address when the fix is unusable.',
   },
 );
 
 /**
- * One tap (plan D6): the intake and where the caller is. The name and the callback number are the
+ * One tap (plan D6): where the caller is. The name and the callback number are the
  * account's, and the nature is the relay's fixed text, so none of them is a field.
  */
 export const SosBody = Type.Object(
   {
-    intakeCode: Type.String({ minLength: 1, maxLength: 64 }),
+    intakeCode: Type.Optional(
+      Type.String({ minLength: 1, maxLength: 64, description: 'Selects the configured demo intake only.' }),
+    ),
     location: Type.Optional(SosLocation),
     address: Type.Optional(
       Type.String({
-        description: `Up to ${MAX_ADDRESS} characters after sanitising. Required when there is no usable location.`,
+        description: `Up to ${MAX_ADDRESS} characters after sanitising. Optional dispatcher text for real SOS. A demo SOS may send an address on its own.`,
       }),
     ),
   },
@@ -85,18 +89,26 @@ export const SosResponses = {
     description:
       'Saved; delivery is being retried (`queued`) after a timeout, network error, 409, 429 or 5xx from Core. Also a replay of an SOS still queued.',
   }),
-  400: errorResponse('Headers or body not valid. Do not retry.'),
+  400: errorResponse(
+    'Invalid headers or body, including a missing (`location_required`) or unusable (`location_invalid`) real SOS location.',
+  ),
   401: errorResponse(
     'The access token is missing or not valid (`invalid_token`), has expired (`token_expired`: refresh, then retry ' +
       'with the same key), or its session has ended (`session_revoked`: sign in again).',
   ),
   403: errorResponse('Not allowed. No reason is given.'),
-  404: errorResponse('Unknown intake.'),
   409: Type.Object(
     { error: ErrorObject, ...receiptFields },
     { description: 'An SOS from this account is already open; its receipt is returned.' },
   ),
-  410: errorResponse('Intake disabled.'),
+  410: errorResponse('Demo intake disabled.'),
+  422: Type.Object(
+    { error: ErrorObject, fallbackPhone: Type.String() },
+    {
+      description:
+        'Out of coverage (`out_of_coverage`). The SOS was not saved. Show the fallback phone number.',
+    },
+  ),
   429: errorResponse('Rate limited. `Retry-After` matches `retryAfterSeconds`.'),
   503: errorResponse(
     'Cannot take an SOS right now: delivery is paused or the relay cannot verify its Core configuration (code `unavailable`), ' +

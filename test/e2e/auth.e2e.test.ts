@@ -19,6 +19,7 @@ import {
   createTestContext,
   markHealthy,
   resetDb,
+  syncTestDepartments,
   type TestContext,
   testConfig,
 } from '../helpers/context.js';
@@ -90,6 +91,7 @@ beforeEach(async () => {
       limits: { ...base.limits, requestsPerIpPerMinute: 10_000 },
     },
   });
+  await syncTestDepartments(ctx);
   await markHealthy(ctx);
   app = await buildPublicApp(ctx);
 });

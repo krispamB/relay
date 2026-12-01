@@ -11,7 +11,7 @@ import {
   type DepartmentDefinition,
   loadDepartmentsFile,
 } from './departments/definitions.js';
-import { createDepartmentRegistry, SingleDepartmentError, soleDepartment } from './departments/registry.js';
+import { createDepartmentRegistry } from './departments/registry.js';
 import { syncDepartments } from './departments/sync.js';
 import { IntakeConfigError, loadIntakesFromConfig } from './intakes.js';
 import { buildJobs } from './jobs/index.js';
@@ -54,9 +54,8 @@ async function main(): Promise<void> {
     departments = createDepartmentRegistry(synced.departments, (core) =>
       createCoreClient(core, { log, metrics, clock }),
     );
-    soleDepartment({ departments });
   } catch (err) {
-    if (err instanceof DepartmentConfigError || err instanceof SingleDepartmentError) {
+    if (err instanceof DepartmentConfigError) {
       console.error(err.message);
       await db.destroy();
       process.exit(1);

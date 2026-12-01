@@ -191,9 +191,10 @@ describe('responses (PRD §7.4, app PRD §7.1)', () => {
       expect(status.statusCode).toBe(200);
       expect(status.json().status).toBe('failed');
 
-      // A new SOS from the user is not a 409 pointing at the refused one: it is refused while paused.
+      // Once the department is paused, it is no longer an active owner of the fix.
       const next = await d.send();
-      expect(next.status).toBe(503);
+      expect(next.status).toBe(422);
+      expect(next.body.error.code).toBe('out_of_coverage');
       expect(next.body.receiptId).toBeUndefined();
 
       // Once resumed, a new SOS goes through, and the refused one is never sent.
@@ -376,22 +377,23 @@ describe('responses (PRD §7.4, app PRD §7.1)', () => {
     expect(await submissionCount(h)).toBe(0);
   });
 
-  it('accepts the smallest body: an intake code and an address', async () => {
-    h = await harness({ core: scriptedCore(ok()) });
+  it('accepts an address-only demo SOS', async () => {
+    h = await harness({ core: unusedCore() });
     const d = await caller(h);
     const res = await postSos(h.app, {
       token: d.token(),
-      body: { intakeCode: TEST_INTAKE_CODE, address: ADDRESS },
+      body: { intakeCode: DEMO_INTAKE_CODE, address: ADDRESS },
     });
     expect(res.status).toBe(201);
     expect(await getSubmission(h.ctx.db, res.body.receiptId)).toMatchObject({ address: ADDRESS, lat: null });
   });
 
-  it('404 for an unknown intake, 410 for a disabled one', async () => {
+  it('410 for a disabled demo intake', async () => {
     h = await harness();
     h.ctx.intakes = parseIntakes([
       {
-        code: TEST_INTAKE_CODE,
+        code: DEMO_INTAKE_CODE,
+        demo: true,
         displayName: 'T',
         emergencyPhone: '112',
         natures: [{ id: 'medical', label: 'Medical emergency' }],
@@ -399,19 +401,12 @@ describe('responses (PRD §7.4, app PRD §7.1)', () => {
       },
     ]);
     const d = await caller(h);
-    const gone = await d.send();
+    const gone = await d.send({ intakeCode: DEMO_INTAKE_CODE });
     expect(gone.status).toBe(410);
     expect(gone.body.error.code).toBe('intake_disabled');
-    const unknown = await d.send({ intakeCode: 'NO-SUCH-INTAKE' });
-    expect(unknown.status).toBe(404);
   });
 
   it.each([
-    [
-      'paused',
-      async (hh: Harness) =>
-        void (await pauseDelivery(hh.ctx.db, TEST_DEPARTMENT_ID, hh.ctx.clock.now(), 'test')),
-    ],
     [
       'unhealthy',
       async (hh: Harness) => void (await setTestDepartmentState(hh.ctx.db, { check_status: 'unhealthy' })),
@@ -535,21 +530,22 @@ describe('the order of checks (PRD §7.4)', () => {
     expect((await (await caller(h)).send({ intakeCode: 'NO-SUCH-INTAKE', nature: 'fire' })).status).toBe(400);
   });
 
-  it('5 before 6: a replay to an intake that has since been disabled gets 410', async () => {
+  it('5 before 6: a replay to a demo intake that has since been disabled gets 410', async () => {
     h = await harness({ core: scriptedCore(ok()) });
     const d = await caller(h);
     const key = randomUUID();
-    expect((await d.send({}, { key })).status).toBe(201);
+    expect((await d.send({ intakeCode: DEMO_INTAKE_CODE }, { key })).status).toBe(201);
     h.ctx.intakes = parseIntakes([
       {
-        code: TEST_INTAKE_CODE,
+        code: DEMO_INTAKE_CODE,
+        demo: true,
         displayName: 'T',
         emergencyPhone: '112',
         natures: [{ id: 'medical', label: 'Medical emergency' }],
         enabled: false,
       },
     ]);
-    expect((await d.send({}, { key })).status).toBe(410);
+    expect((await d.send({ intakeCode: DEMO_INTAKE_CODE }, { key })).status).toBe(410);
   });
 
   it('6 before 7: a replay of the open submission is a replay, not a 409', async () => {
@@ -602,12 +598,12 @@ describe('the order of checks (PRD §7.4)', () => {
     expect((await d.send()).status).toBe(403);
   });
 
-  it('9 before 10: over a limit while paused is a 429, not a 503', async () => {
+  it('9 before 10: checks the limit before the routed department’s health', async () => {
     h = await harness({ core: scriptedCore(ok()), limits: { sosPerUserPer24h: 1 } });
     const d = await caller(h);
     await d.send();
     await closeAll(h, d.user.id);
-    await pauseDelivery(h.ctx.db, TEST_DEPARTMENT_ID, h.ctx.clock.now(), 'test');
+    await setTestDepartmentState(h.ctx.db, { check_status: 'unhealthy' });
     expect((await d.send()).status).toBe(429);
   });
 });
@@ -642,12 +638,12 @@ describe('OpenAPI', () => {
     const res = await h.app.inject({ method: 'GET', url: '/v1/openapi.json' });
     const op = res.json().paths['/v1/sos'].post;
     expect(Object.keys(op.responses).sort()).toEqual(
-      ['201', '202', '400', '401', '403', '404', '409', '410', '429', '503'].sort(),
+      ['201', '202', '400', '401', '403', '409', '410', '422', '429', '503'].sort(),
     );
     expect(op.parameters.map((p: { name: string }) => p.name)).toEqual(['idempotency-key']);
     const body = op.requestBody.content['application/json'].schema;
     expect(body.additionalProperties).toBe(false);
-    expect(body.required).toEqual(['intakeCode']);
+    expect(body.required).toBeUndefined();
     expect(Object.keys(body.properties).sort()).toEqual(['address', 'intakeCode', 'location']);
     expect(op.security).toEqual([{ accessToken: [] }]);
     const conflict = op.responses['409'].content['application/json'].schema;
@@ -664,7 +660,7 @@ describe('a stale capturedAt relative to the clock', () => {
       address: ADDRESS,
       location: { lat: LAT, lon: LON, capturedAt: isoAgo(h.ctx, 11 * MINUTE), source: 'gps' },
     });
-    expect(res.status).toBe(201);
-    expect((await getSubmission(h.ctx.db, res.body.receiptId)).lat).toBeNull();
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('location_invalid');
   });
 });

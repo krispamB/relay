@@ -9,7 +9,6 @@ import type { AppContext } from '../context.js';
 import type { CoreResult } from '../core/types.js';
 import type { Db } from '../db/index.js';
 import type { Submission, SubmissionStatus, SubmissionUpdate } from '../db/types.js';
-import { soleDepartment } from '../departments/registry.js';
 import { isPaused, pauseDelivery } from '../departments/state.js';
 import { safeError } from '../errors.js';
 import { bumpLiveVersion } from '../live/version.js';
@@ -132,11 +131,11 @@ export async function failIfPausedInline(ctx: AppContext, submissionId: string):
       .forUpdate()
       .skipLocked()
       .executeTakeFirst();
-    if (row?.status !== 'queued' || row.is_demo) return undefined;
+    if (row?.status !== 'queued' || row.is_demo || row.department_id === null) return undefined;
     const state = await trx
       .selectFrom('department_state')
       .select('lifecycle')
-      .where('department_id', '=', soleDepartment(ctx).id)
+      .where('department_id', '=', row.department_id)
       .executeTakeFirstOrThrow();
     if (!isPaused(state)) return undefined;
     await failNotSentInTrx(trx, row, ctx.clock.now(), NOT_SENT_CAUSES.paused, 'delivery is paused');
@@ -220,7 +219,9 @@ export async function attemptDelivery(
     }
 
     // PRD §8.4: while paused, no Core calls of any kind.
-    const department = soleDepartment(ctx);
+    const department = row.department_id === null ? undefined : ctx.departments.get(row.department_id);
+    // A removed department keeps its submissions, but they can only be sent to their original Core.
+    if (!department) return { kind: 'skipped' };
     const state = await trx
       .selectFrom('department_state')
       .select(['lifecycle', 'required_address', 'required_name'])
@@ -372,9 +373,10 @@ async function afterCore(
       return 'failed';
     }
     case 'auth': {
+      if (row.department_id === null) throw new Error('Core delivery must have a department');
       const flipped = await pauseDelivery(
         ctx.db,
-        soleDepartment(ctx).id,
+        row.department_id,
         now,
         `Core returned ${result.httpStatus} on SaveCall`,
       );

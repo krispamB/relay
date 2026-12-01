@@ -53,11 +53,12 @@ function unitKeySecret(tokenSecret: string): string {
 }
 
 /** Watched, dispatched, real SOS with a Core call, inside the status window. */
-function watchedDispatched(db: Db, now: Date) {
+function watchedDispatched(db: Db, now: Date, departmentId: string) {
   return db
     .selectFrom('submissions')
     .where('status', '=', 'dispatched')
     .where('is_demo', '=', false)
+    .where('department_id', '=', departmentId)
     .where('core_call_id', 'is not', null)
     .where('live_watch_until', '>', now)
     .where('accepted_at', '>', new Date(now.getTime() - WINDOW_MS));
@@ -74,7 +75,7 @@ async function claim(ctx: AppContext): Promise<boolean> {
       .where('department_id', '=', departmentId)
       .executeTakeFirstOrThrow();
     if (state.units_next_poll_at !== null && state.units_next_poll_at > now) return false;
-    const any = await watchedDispatched(trx, now).select('id').limit(1).executeTakeFirst();
+    const any = await watchedDispatched(trx, now, departmentId).select('id').limit(1).executeTakeFirst();
     if (!any) return false;
     await trx
       .updateTable('department_state')
@@ -167,7 +168,10 @@ export async function pollUnits(ctx: AppContext, pass: { stop: boolean }): Promi
     return;
   }
 
-  const targets = await watchedDispatched(ctx.db, ctx.clock.now()).select('id').orderBy('id').execute();
+  const targets = await watchedDispatched(ctx.db, ctx.clock.now(), soleDepartment(ctx).id)
+    .select('id')
+    .orderBy('id')
+    .execute();
   let changed = 0;
   for (const { id } of targets) {
     if (await applyUnits(ctx, id, res.data.units)) changed += 1;

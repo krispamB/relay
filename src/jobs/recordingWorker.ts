@@ -19,7 +19,6 @@ import type { CoreClient } from '../core/types.js';
 import type { Db } from '../db/index.js';
 import { isFinalStatus, type Recording } from '../db/types.js';
 import { nextAttemptAt } from '../delivery/backoff.js';
-import { soleDepartment } from '../departments/registry.js';
 import { isPaused } from '../departments/state.js';
 import { safeError } from '../errors.js';
 import { bumpLiveVersion } from '../live/version.js';
@@ -80,7 +79,7 @@ type Decision =
   | { kind: 'attached'; ids: Ids; demo: boolean }
   | { kind: 'dropped'; ids: Ids; demo: boolean; reason: DropReason; httpStatus?: number }
   | { kind: 'retry'; ids: Ids; attempts: number; reason: string }
-  | { kind: 'auth'; ids: Ids; httpStatus: number };
+  | { kind: 'auth'; ids: Ids; httpStatus: number; departmentId: string };
 
 interface Ids {
   recordingId: string;
@@ -122,7 +121,7 @@ async function attachOne(ctx: AppContext, recordingId: string): Promise<void> {
 
     const sub = await trx
       .selectFrom('submissions')
-      .select(['status', 'reference', 'is_demo', 'core_call_id'])
+      .select(['status', 'reference', 'is_demo', 'core_call_id', 'department_id'])
       .where('id', '=', rec.submission_id)
       .executeTakeFirstOrThrow();
     const ids: Ids = {
@@ -161,7 +160,8 @@ async function attachOne(ctx: AppContext, recordingId: string): Promise<void> {
     }
 
     // PRD §8.4: while paused, no Core calls of any kind.
-    const department = soleDepartment(ctx);
+    const department = sub.department_id === null ? undefined : ctx.departments.get(sub.department_id);
+    if (!department) return { kind: 'skipped' };
     const state = await trx
       .selectFrom('department_state')
       .select('lifecycle')
@@ -197,7 +197,7 @@ async function attachOne(ctx: AppContext, recordingId: string): Promise<void> {
         return { kind: 'dropped', ids, demo, reason: 'core_rejected', httpStatus: result.httpStatus };
       case 'auth':
         // Core's refusal says nothing about this recording: leave it as it is, pending.
-        return { kind: 'auth', ids, httpStatus: result.httpStatus };
+        return { kind: 'auth', ids, httpStatus: result.httpStatus, departmentId: department.id };
       case 'conflict':
       case 'retryable': {
         const reason = result.kind === 'retryable' ? result.reason : 'HTTP 409';
@@ -304,7 +304,7 @@ async function afterCommit(ctx: AppContext, decision: Decision): Promise<void> {
         { ...decision.ids, httpStatus: decision.httpStatus },
         'Core refused the API key on SaveCallFile',
       );
-      await pauseForAuth(ctx, `Core returned ${decision.httpStatus} on SaveCallFile`);
+      await pauseForAuth(ctx, `Core returned ${decision.httpStatus} on SaveCallFile`, decision.departmentId);
       return;
   }
 }

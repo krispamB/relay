@@ -15,6 +15,8 @@ export const METRICS = {
   coreCalls: 'sos_core_calls_total',
   /** counter {rule} */
   rateLimited: 'sos_rate_limited_total',
+  /** counter {grid3_state} */
+  outOfCoverage: 'sos_out_of_coverage_total',
   /** histogram {endpoint} */
   coreLatency: 'sos_core_call_duration_seconds',
   /** histogram */
