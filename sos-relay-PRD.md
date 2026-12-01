@@ -422,7 +422,9 @@ Served on `ADMIN_PORT`, which is not exposed publicly. `Authorization: Bearer <A
 
 | Method and path | Purpose |
 |---|---|
-| `GET /admin/v1/health` | Paused or not and why, availability, last policy check, key expiry, queue depth, oldest queued age |
+| `GET /admin/v1/health` | Whether any department is paused, whether every active or paused department is available, total queue figures, and the department list |
+| `GET /admin/v1/departments` | Per department: lifecycle, availability and why, last check, key expiry, queue depth, oldest queued age (§18.6) |
+| `POST /admin/v1/departments/:id/activate` | Run that department's startup checks, then activate it (§18.6) |
 | `POST /admin/v1/departments/:id/pause` | Pause one department by hand (§18.6) |
 | `POST /admin/v1/departments/:id/resume` | Check that department's key, then resume it |
 | `GET /admin/v1/submissions/:reference` | Status, timestamps, attempts, Core call id. No personal data. |
@@ -505,7 +507,7 @@ Run **per department** (§18.6) at activation, at start and then hourly, unless 
 4. Key expiry date against today.
 
 Outcomes:
-- **A mismatch** makes the intake unavailable and raises a critical alert. The process keeps running.
+- **A mismatch**, including a key past its expiry date, makes the department unavailable and raises a critical alert. The process keeps running.
 - **A 401 or 403** pauses delivery (§8.4).
 - **Core unreachable** is retried with backoff. The intake stays available if a check passed in the last 24 hours, and is unavailable otherwise.
 - The process never exits on a Core failure. A crash loop sending a bad key could trip Core's lockout.
@@ -671,6 +673,9 @@ Public, no auth, strong `ETag`, 304 on `If-None-Match`, CDN-cacheable.
 - **Pause and resume** are per department (`/admin/v1/departments/:id/pause`, `/resume`). A 401 or 403 from a department's Core pauses only that department.
 - **Delivery:** one Core call at a time per department, plus at most `CORE_HOST_MAX_IN_FLIGHT` (default 4) in-flight calls per Core base URL.
 - **Startup checks, the status poller, the live polling floor and the unit poller** run per department, each with its own Core client.
+- **Activation:** a refusal is 409 `startup_check_failed`, listing each failing check. Activating an active department changes nothing; a paused one is 409 `department_paused` (use resume).
+- **Inactive departments** are checked on the same schedule, but raise no critical alert and are never paused; a refused key is tried again an hour later.
+- **Legacy intake:** a real intake names no department, so `GET /v1/intake/:code` says `available: true` while any department is available.
 - **Health:** `GET /admin/v1/departments` lists each department's state, availability, last check, key expiry, queue depth and oldest queued age.
 
 ### 18.7 Abuse controls, alerts, metrics
