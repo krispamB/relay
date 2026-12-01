@@ -155,6 +155,96 @@ describe('syncDepartments', () => {
     expect((await geometries()).map((g) => g.department_id)).toEqual(['alpha', 'bravo']);
   });
 
+  it('refuses overlapping defined departments and rolls back every sync write', async () => {
+    const err = await failure(
+      syncDepartments(
+        testDb(),
+        defs(alpha(), bravo({ geometry: { geojson: squareGeoJson(5.05, 4.0) } })),
+        env,
+      ),
+    );
+    expect(err.message).toContain('alpha');
+    expect(err.message).toContain('bravo');
+    expect(err.message).toMatch(/overlap area: [\d,.]+ m²/);
+    expect(await geometries()).toEqual([]);
+    expect(await stateIds()).toEqual([]);
+  });
+
+  it('allows adjacent departments that share an edge', async () => {
+    const res = await syncDepartments(
+      testDb(),
+      defs(alpha(), bravo({ geometry: { geojson: squareGeoJson(5.1, 4.0) } })),
+      env,
+    );
+    expect(res.written).toEqual(['alpha', 'bravo']);
+    expect((await geometries()).map((g) => g.department_id)).toEqual(['alpha', 'bravo']);
+  });
+
+  it('allows a boundary sliver below the overlap tolerance', async () => {
+    const res = await syncDepartments(
+      testDb(),
+      defs(alpha(), bravo({ geometry: { geojson: squareGeoJson(5.099999, 4.0) } })),
+      env,
+    );
+    expect(res.written).toEqual(['alpha', 'bravo']);
+  });
+
+  it('refuses overlap with an inactive definition', async () => {
+    const db = testDb();
+    const original = defs(alpha(), bravo());
+    await syncDepartments(db, original, env);
+    await db
+      .updateTable('department_state')
+      .set({ lifecycle: 'inactive' })
+      .where('department_id', '=', 'bravo')
+      .execute();
+
+    const err = await failure(
+      syncDepartments(db, defs(alpha(), bravo({ geometry: { geojson: squareGeoJson(5.05, 4.0) } })), env),
+    );
+    expect(err.message).toContain('alpha');
+    expect(err.message).toContain('bravo');
+    expect(await geometries()).toMatchObject([{ department_id: 'alpha' }, { department_id: 'bravo' }]);
+    expect(await stateIds()).toEqual(['alpha', 'bravo']);
+    const bravoState = await db
+      .selectFrom('department_state')
+      .select('lifecycle')
+      .where('department_id', '=', 'bravo')
+      .executeTakeFirstOrThrow();
+    expect(bravoState.lifecycle).toBe('inactive');
+  });
+
+  it('allows a child department to fill a carve-out in its parent', async () => {
+    const parentWithHole = {
+      type: 'Polygon',
+      coordinates: [
+        [
+          [5.0, 4.0],
+          [5.2, 4.0],
+          [5.2, 4.2],
+          [5.0, 4.2],
+          [5.0, 4.0],
+        ],
+        [
+          [5.05, 4.05],
+          [5.05, 4.15],
+          [5.15, 4.15],
+          [5.15, 4.05],
+          [5.05, 4.05],
+        ],
+      ],
+    };
+    const res = await syncDepartments(
+      testDb(),
+      defs(
+        alpha({ geometry: { geojson: parentWithHole } }),
+        bravo({ geometry: { geojson: squareGeoJson(5.05, 4.05, 0.1) } }),
+      ),
+      env,
+    );
+    expect(res.written).toEqual(['alpha', 'bravo']);
+  });
+
   it('repairs an invalid but repairable geometry (a bow tie) and reports it', async () => {
     const bowTie = {
       type: 'Polygon',

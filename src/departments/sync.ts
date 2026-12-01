@@ -45,6 +45,9 @@ export const INITIAL_LIFECYCLE: DepartmentLifecycle = 'active';
 /** pg advisory lock key for the sync (the migrations use 727001). */
 export const DEPARTMENT_SYNC_LOCK = 727002;
 
+/** Intersections of 10,000 m² or less are treated as boundary slivers. */
+export const DEPARTMENT_OVERLAP_TOLERANCE_M2 = 10_000;
+
 /** Reads each definition's secrets from `env`. Throws with every problem listed. */
 export function resolveDepartmentSecrets(
   defs: DepartmentDefinition[],
@@ -175,10 +178,26 @@ export async function syncDepartments(
         .execute()
     ).map((r) => r.department_id);
 
-    // Checks across the synced set go here, inside the lock and after the writes, so they see
-    // exactly what was synced; throwing a DepartmentConfigError rolls the whole sync back.
-    // Issue #8: defined departments must not overlap. Issue #14: a custom geometry must lie within
-    // its claimed GRID3 state.
+    // Check every defined department, regardless of runtime lifecycle. The spatial predicate uses
+    // the GiST index; geography area measures the overlap in square metres. Throwing here rolls
+    // geometry and state changes back together.
+    const overlaps = await sql<{ first_id: string; second_id: string; area_m2: number }>`
+      SELECT a.department_id AS first_id, b.department_id AS second_id,
+             ST_Area(ST_Intersection(a.geom, b.geom)::geography) AS area_m2
+      FROM department_geometries a
+      JOIN department_geometries b
+        ON a.department_id < b.department_id
+       AND ST_Intersects(a.geom, b.geom)
+      WHERE a.department_id = ANY(${ids})
+        AND b.department_id = ANY(${ids})
+    `.execute(trx);
+    const overlapProblems = overlaps.rows
+      .filter((overlap) => overlap.area_m2 > DEPARTMENT_OVERLAP_TOLERANCE_M2)
+      .map(
+        (overlap) =>
+          `departments "${overlap.first_id}" and "${overlap.second_id}" overlap (overlap area: ${overlap.area_m2.toFixed(0)} m²; tolerance: ${DEPARTMENT_OVERLAP_TOLERANCE_M2} m²)`,
+      );
+    if (overlapProblems.length > 0) throw new DepartmentConfigError(overlapProblems);
 
     return { written, removed, created };
   });
