@@ -2727,7 +2727,8 @@
                         "fullName",
                         "phone",
                         "phoneVerified",
-                        "createdAt"
+                        "createdAt",
+                        "demo"
                       ],
                       "properties": {
                         "id": {
@@ -2749,6 +2750,10 @@
                         "createdAt": {
                           "format": "date-time",
                           "type": "string"
+                        },
+                        "demo": {
+                          "description": "Operator-set demo account: every SOS goes to the demo intake and no help comes. The app skips the coverage check and shows a permanent demo banner.",
+                          "type": "boolean"
                         }
                       }
                     }

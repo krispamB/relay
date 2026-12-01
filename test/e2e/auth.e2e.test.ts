@@ -191,7 +191,8 @@ describe('docs/auth-contract.md §7: acceptance checklist', () => {
 
     const mine = await me(res.body.session.accessToken);
     expect(mine.status).toBe(200);
-    expect(mine.body).toEqual({ user: res.body.user });
+    // /me alone also says whether the operator has made this a demo account.
+    expect(mine.body).toEqual({ user: { ...res.body.user, demo: false } });
   });
 
   it('Sign-up with several invalid fields returns 400 and lists **all** of them in `fields`.', async () => {

@@ -1,4 +1,5 @@
 import { Type } from '@sinclair/typebox';
+import type { FastifyRequest } from 'fastify';
 import { parsePhoneNumberFromString } from 'libphonenumber-js';
 import { ALERT_CODES } from '../alerts.js';
 import { DAY } from '../clock.js';
@@ -360,6 +361,25 @@ export async function adminRoutes(app: AdminApp, ctx: AppContext): Promise<void>
       return { deleted: true };
     },
   );
+
+  const demoSchema = {
+    params: Type.Object({ id: Type.String({ minLength: 1, maxLength: 64 }) }),
+    response: { 200: Type.Object({ userId: Type.String(), demo: Type.Boolean() }) },
+  };
+  /** The only way to set or clear the demo flag (PRD §18.8). Repeating a call changes nothing. */
+  const setDemo = async (req: FastifyRequest, userId: string, demo: boolean) => {
+    const row = await db
+      .updateTable('users')
+      .set({ demo, updated_at: clock.now() })
+      .where('id', '=', userId)
+      .returning('id')
+      .executeTakeFirst();
+    if (!row) throw errors.notFound();
+    req.log.warn({ userId, demo }, 'demo flag set by an operator');
+    return { userId, demo };
+  };
+  app.post('/admin/v1/users/:id/demo', { schema: demoSchema }, (req) => setDemo(req, req.params.id, true));
+  app.delete('/admin/v1/users/:id/demo', { schema: demoSchema }, (req) => setDemo(req, req.params.id, false));
 
   app.post(
     '/admin/v1/erasure',
