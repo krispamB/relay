@@ -1,19 +1,25 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeEach, expect, it } from 'vitest';
+import { buildPublicApp } from '../../src/app.js';
 import { DepartmentRegistry } from '../../src/departments/registry.js';
 import { pauseDelivery } from '../../src/departments/state.js';
+import { syncDepartments } from '../../src/departments/sync.js';
 import { runDeliveryPass } from '../../src/jobs/deliveryWorker.js';
 import { createPromMetrics } from '../../src/metrics/prom.js';
 import { METRICS } from '../../src/metrics.js';
 import { getSubmission, ok, scriptedCore } from '../delivery/fixtures.js';
 import {
   closeTestDb,
+  createTestContext,
   markHealthy,
   resetDb,
   squareGeoJson,
+  TEST_API_KEY,
+  TEST_API_KEY_ENV,
   TEST_DEPARTMENT_ID,
   TEST_INTAKE_CODE,
   testDefinition,
+  testGrid3Layer,
 } from '../helpers/context.js';
 import {
   ADDRESS,
@@ -23,6 +29,7 @@ import {
   type Harness,
   harness,
   isoAgo,
+  RecordingMetrics,
   submissionCount,
 } from './helpers.js';
 
@@ -132,6 +139,39 @@ it('keeps a queued margin SOS with its owner and describes the margin in the Cor
   expect(west.calls).toHaveLength(0);
   expect(east.calls.map((call) => call.submissionId)).toEqual([res.body.receiptId, res.body.receiptId]);
   expect((await getSubmission(h.ctx.db, res.body.receiptId)).core_call_id).toBe('east-call');
+});
+
+it('gives a newly defined department no SOS: out of coverage, or a neighbour within the margin', async () => {
+  const west = scriptedCore(ok('west-call'));
+  const ctx = createTestContext({ departments: adjacentDepartments(west, scriptedCore()) });
+  // The test department is already active (resetDb); the boot sync sees east for the first time.
+  await syncDepartments(
+    ctx.db,
+    ctx.departments.all.map((d) => d.definition),
+    { [TEST_API_KEY_ENV]: TEST_API_KEY },
+    { referenceLayer: testGrid3Layer },
+  );
+  await markHealthy(ctx);
+  await markHealthy(ctx, 'east');
+  h = { ctx, app: await buildPublicApp(ctx), metrics: new RecordingMetrics() };
+  const capturedAt = isoAgo(ctx, 1000);
+
+  const deepInside = await (await caller(h)).send({
+    location: { lat: 5.05, lon: 3.2, accuracyM: 100, capturedAt, source: 'gps' },
+  });
+  expect(deepInside.status).toBe(422);
+  expect(deepInside.body.error.code).toBe('out_of_coverage');
+  expect(await submissionCount(h)).toBe(0);
+
+  // Just inside east's edge, about 110 m from west: the active neighbour takes it within the margin.
+  const nearBorder = await (await caller(h)).send({
+    location: { lat: 5.05, lon: 3.126, accuracyM: 500, capturedAt, source: 'gps' },
+  });
+  expect(nearBorder.status).toBe(201);
+  expect(await getSubmission(ctx.db, nearBorder.body.receiptId)).toMatchObject({
+    department_id: TEST_DEPARTMENT_ID,
+    routed_how: 'margin',
+  });
 });
 
 it('checks the chosen department’s availability even when the first department is healthy', async () => {

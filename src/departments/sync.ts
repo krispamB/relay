@@ -40,10 +40,10 @@ export interface SyncResult {
 }
 
 /**
- * The lifecycle of a department seen for the first time. Issue #15 makes this 'inactive', so a new
- * department takes no SOS until an operator activates it.
+ * The lifecycle of a department seen for the first time (PRD §18.6): it takes no SOS until an
+ * operator activates it. A department that already has a state row keeps it.
  */
-export const INITIAL_LIFECYCLE: DepartmentLifecycle = 'active';
+export const INITIAL_LIFECYCLE: DepartmentLifecycle = 'inactive';
 
 /** pg advisory lock key for the sync (the migrations use 727001). */
 export const DEPARTMENT_SYNC_LOCK = 727002;

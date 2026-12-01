@@ -142,7 +142,7 @@ describe('syncDepartments', () => {
     expect((await sql`SELECT code FROM grid3_states`.execute(testDb())).rows).toEqual([]);
   });
 
-  it('writes each definition as a valid MultiPolygon in WGS 84, with an active state row', async () => {
+  it('writes each definition as a valid MultiPolygon in WGS 84, with an inactive state row', async () => {
     const res = await syncDepartments(testDb(), defs(alpha(), bravo()), env);
     expect(res.written).toEqual(['alpha', 'bravo']);
     expect(res.created).toEqual(['alpha', 'bravo']);
@@ -163,10 +163,11 @@ describe('syncDepartments', () => {
       .where('department_id', 'in', ['alpha', 'bravo'])
       .orderBy('department_id')
       .execute();
-    expect(INITIAL_LIFECYCLE).toBe('active');
+    // PRD §18.6: a newly defined department takes no SOS until an operator activates it.
+    expect(INITIAL_LIFECYCLE).toBe('inactive');
     expect(states).toEqual([
-      { department_id: 'alpha', lifecycle: 'active' },
-      { department_id: 'bravo', lifecycle: 'active' },
+      { department_id: 'alpha', lifecycle: 'inactive' },
+      { department_id: 'bravo', lifecycle: 'inactive' },
     ]);
   });
 

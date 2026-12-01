@@ -4,7 +4,7 @@ import { DAY } from '../../src/clock.js';
 import type { CoreClient } from '../../src/core/types.js';
 import { phoneHash } from '../../src/crypto.js';
 import { DepartmentRegistry } from '../../src/departments/registry.js';
-import { getDepartmentState, pauseDelivery } from '../../src/departments/state.js';
+import { getDepartmentState, pauseDelivery, unavailableReason } from '../../src/departments/state.js';
 import { createPromMetrics } from '../../src/metrics/prom.js';
 import { METRICS } from '../../src/metrics.js';
 import { insertSubmission } from '../delivery/fixtures.js';
@@ -53,6 +53,8 @@ function coreWith(result: Awaited<ReturnType<CoreClient['getFieldPolicy']>>): Co
 describe('admin auth', () => {
   const routes: Array<['GET' | 'POST' | 'DELETE', string]> = [
     ['GET', '/admin/v1/health'],
+    ['GET', '/admin/v1/departments'],
+    ['POST', `/admin/v1/departments/${TEST_DEPARTMENT_ID}/activate`],
     ['POST', `/admin/v1/departments/${TEST_DEPARTMENT_ID}/pause`],
     ['POST', `/admin/v1/departments/${TEST_DEPARTMENT_ID}/resume`],
     ['GET', '/admin/v1/submissions/SOS-AAAA'],
@@ -72,59 +74,274 @@ describe('admin auth', () => {
   });
 });
 
-describe('health', () => {
-  it('reports the paused case', async () => {
-    const { ctx, call } = await setup();
-    await markHealthy(ctx);
-    await pauseDelivery(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), 'Core returned 401 on SaveCall');
-    const body = (await call('GET', '/admin/v1/health')).json();
-    expect(body.paused).toBe(true);
-    expect(body.pausedReason).toBe('Core returned 401 on SaveCall');
-    expect(body.pausedAt).toBe(ctx.clock.now().toISOString());
-    expect(body.available).toBe(false);
-    expect(body.unavailableReason).toBe('paused');
-  });
+/** The test department and 'dept-b', each with a state row. */
+async function twoDepartments(
+  opts: { a?: CoreClient; b?: CoreClient; bDefinition?: Record<string, unknown> } = {},
+) {
+  const departments = new DepartmentRegistry([
+    { id: TEST_DEPARTMENT_ID, definition: testDefinition(), core: opts.a ?? unusedCore() },
+    {
+      id: 'dept-b',
+      definition: testDefinition({ id: 'dept-b', displayName: 'Bravo Fire', ...opts.bDefinition }),
+      core: opts.b ?? unusedCore(),
+    },
+  ]);
+  const harness = await setup({ departments });
+  await harness.ctx.db
+    .insertInto('department_state')
+    .values({ department_id: 'dept-b', lifecycle: 'active' })
+    .execute();
+  return harness;
+}
 
-  it('reports the unhealthy case with required flags', async () => {
-    const { ctx, call } = await setup();
-    await setTestDepartmentState(ctx.db, {
-      check_status: 'unhealthy',
-      check_detail: 'policy needs phone',
-      check_at: ctx.clock.now(),
-      required_name: true,
-    });
-    const body = (await call('GET', '/admin/v1/health')).json();
-    expect(body.available).toBe(false);
-    expect(body.unavailableReason).toBe('unhealthy');
-    expect(body.check).toMatchObject({ status: 'unhealthy', detail: 'policy needs phone' });
-    expect(body.required).toEqual({ location: false, address: false, name: true });
-  });
-
-  it('reports the healthy case with queue figures and key expiry', async () => {
-    const departments = testDepartments(unusedCore(), testDefinition({ apiKeyExpiresOn: '2026-12-17' }));
-    const { ctx, call } = await setup({ departments });
-    await markHealthy(ctx);
+describe('departments list', () => {
+  it('lists each department’s state, check, key expiry and queue', async () => {
+    const { ctx, call } = await twoDepartments({ bDefinition: { apiKeyExpiresOn: '2026-12-17' } });
     const t = ctx.clock.now();
+    await markHealthy(ctx);
+    await ctx.db
+      .updateTable('department_state')
+      .set({
+        lifecycle: 'paused',
+        paused_reason: 'Core returned 401 on SaveCall',
+        paused_at: t,
+        check_status: 'unhealthy',
+        check_detail: 'priority 3 not found in Core',
+        check_at: t,
+        required_name: true,
+      })
+      .where('department_id', '=', 'dept-b')
+      .execute();
     await insertSubmission(ctx.db, new Date(t.getTime() - 90_000));
     await insertSubmission(ctx.db, new Date(t.getTime() - 10_000));
     await insertSubmission(ctx.db, new Date(t.getTime() - 500_000), { is_demo: true });
     await insertSubmission(ctx.db, t, { status: 'received' });
-    const body = (await call('GET', '/admin/v1/health')).json();
-    expect(body.available).toBe(true);
-    expect(body.unavailableReason).toBeNull();
-    expect(body.paused).toBe(false);
-    expect(body.queue).toEqual({ depth: 2, oldestAgeSeconds: 90 });
-    expect(body.openSubmissions).toEqual({ queued: 2, received: 1, dispatched: 0 });
-    // 12:00 on 17 Nov to 00:00 on 17 Dec is 29 whole days and a half.
-    expect(body.resgridKey).toEqual({ expiresOn: '2026-12-17', daysRemaining: 29 });
+    await insertSubmission(ctx.db, new Date(t.getTime() - 400_000), { department_id: 'dept-b' });
+    await insertSubmission(ctx.db, t, { department_id: 'dept-b', status: 'dispatched' });
+
+    const res = await call('GET', '/admin/v1/departments');
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({
+      departments: [
+        {
+          id: TEST_DEPARTMENT_ID,
+          displayName: 'Test Fire Service',
+          lifecycle: 'active',
+          available: true,
+          unavailableReason: null,
+          pausedReason: null,
+          pausedAt: null,
+          check: { status: 'ok', detail: null, at: t.toISOString(), okAt: t.toISOString() },
+          required: { location: false, address: false, name: false },
+          // 12:00 on 17 Nov 2026 to 00:00 on 1 Jan 2028.
+          resgridKey: { expiresOn: '2028-01-01', daysRemaining: 409 },
+          queue: { depth: 2, oldestAgeSeconds: 90 },
+          openSubmissions: { queued: 2, received: 1, dispatched: 0 },
+        },
+        {
+          id: 'dept-b',
+          displayName: 'Bravo Fire',
+          lifecycle: 'paused',
+          available: false,
+          unavailableReason: 'paused',
+          pausedReason: 'Core returned 401 on SaveCall',
+          pausedAt: t.toISOString(),
+          check: {
+            status: 'unhealthy',
+            detail: 'priority 3 not found in Core',
+            at: t.toISOString(),
+            okAt: null,
+          },
+          required: { location: false, address: false, name: true },
+          resgridKey: { expiresOn: '2026-12-17', daysRemaining: 29 },
+          queue: { depth: 1, oldestAgeSeconds: 400 },
+          openSubmissions: { queued: 1, received: 0, dispatched: 1 },
+        },
+      ],
+    });
   });
 
-  it('has a null oldest age when nothing is queued', async () => {
-    const { call } = await setup();
-    expect((await call('GET', '/admin/v1/health')).json().queue).toEqual({
-      depth: 0,
-      oldestAgeSeconds: null,
+  it('shows a department that was never checked as inactive, with an empty queue', async () => {
+    const { ctx, call } = await setup();
+    await setTestDepartmentState(ctx.db, { lifecycle: 'inactive' });
+    expect((await call('GET', '/admin/v1/departments')).json().departments).toMatchObject([
+      {
+        lifecycle: 'inactive',
+        available: false,
+        unavailableReason: 'inactive',
+        check: { status: 'unknown', detail: null, at: null, okAt: null },
+        queue: { depth: 0, oldestAgeSeconds: null },
+      },
+    ]);
+  });
+});
+
+describe('health', () => {
+  it('is available only while every active or paused department is, and sums the queues', async () => {
+    const { ctx, call } = await twoDepartments();
+    const t = ctx.clock.now();
+    await markHealthy(ctx);
+    await markHealthy(ctx, 'dept-b');
+    await insertSubmission(ctx.db, new Date(t.getTime() - 90_000));
+    await insertSubmission(ctx.db, new Date(t.getTime() - 400_000), { department_id: 'dept-b' });
+    await insertSubmission(ctx.db, new Date(t.getTime() - 500_000), { is_demo: true });
+    await insertSubmission(ctx.db, t, { status: 'received' });
+    const body = (await call('GET', '/admin/v1/health')).json();
+    expect(body).toMatchObject({
+      paused: false,
+      available: true,
+      queue: { depth: 2, oldestAgeSeconds: 400 },
+      openSubmissions: { queued: 2, received: 1, dispatched: 0 },
     });
+    expect(body.departments).toEqual((await call('GET', '/admin/v1/departments')).json().departments);
+
+    await pauseDelivery(ctx.db, 'dept-b', t, 'x');
+    expect((await call('GET', '/admin/v1/health')).json()).toMatchObject({ paused: true, available: false });
+  });
+
+  it('leaves inactive departments out of availability', async () => {
+    const { ctx, call } = await twoDepartments();
+    await markHealthy(ctx);
+    await ctx.db
+      .updateTable('department_state')
+      .set({ lifecycle: 'inactive' })
+      .where('department_id', '=', 'dept-b')
+      .execute();
+    expect((await call('GET', '/admin/v1/health')).json().available).toBe(true);
+  });
+
+  it('is not available when no department is active', async () => {
+    const { ctx, call } = await setup();
+    await setTestDepartmentState(ctx.db, { lifecycle: 'inactive' });
+    expect((await call('GET', '/admin/v1/health')).json()).toMatchObject({
+      paused: false,
+      available: false,
+      queue: { depth: 0, oldestAgeSeconds: null },
+    });
+  });
+});
+
+describe('activate', () => {
+  const ACTIVATE = `/admin/v1/departments/${TEST_DEPARTMENT_ID}/activate`;
+
+  type Answers = {
+    types?: Awaited<ReturnType<CoreClient['getCallTypes']>>;
+    priorities?: Awaited<ReturnType<CoreClient['getCallPriorities']>>;
+    policy?: Awaited<ReturnType<CoreClient['getFieldPolicy']>>;
+  };
+
+  /** A Core that passes every check unless an answer says otherwise. */
+  function core(answers: Answers = {}): CoreClient & { n: number } {
+    const c: CoreClient & { n: number } = {
+      ...unusedCore(),
+      n: 0,
+      async getCallTypes() {
+        c.n++;
+        return answers.types ?? { kind: 'ok', data: { names: ['Public SOS'] } };
+      },
+      async getCallPriorities() {
+        c.n++;
+        return answers.priorities ?? { kind: 'ok', data: { priorities: [{ id: 3, isDeleted: false }] } };
+      },
+      async getFieldPolicy() {
+        c.n++;
+        return answers.policy ?? { kind: 'ok', data: { requiredKeys: ['geolocation'] } };
+      },
+    };
+    return c;
+  }
+
+  async function inactive(c: CoreClient, definition: Record<string, unknown> = {}) {
+    const h = await setup({ departments: testDepartments(c, testDefinition(definition)) });
+    await setTestDepartmentState(h.ctx.db, { lifecycle: 'inactive' });
+    return h;
+  }
+
+  it('activates an inactive department once its checks pass, and records the check', async () => {
+    const { ctx, call } = await inactive(core());
+    const res = await call('POST', ACTIVATE);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({
+      department: TEST_DEPARTMENT_ID,
+      lifecycle: 'active',
+      paused: false,
+      pausedReason: null,
+      pausedAt: null,
+    });
+    const s = await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID);
+    expect(s).toMatchObject({ lifecycle: 'active', check_status: 'ok', required_location: true });
+    expect(s.check_ok_at).toEqual(ctx.clock.now());
+    // Available at once: no wait for the hourly check.
+    expect(unavailableReason(s, ctx.clock.now())).toBeUndefined();
+  });
+
+  const failing: Array<[string, Answers, Record<string, unknown>]> = [
+    ['key_accepted', { types: { kind: 'auth', httpStatus: 401 } }, {}],
+    ['call_type', { types: { kind: 'ok', data: { names: ['Fire'] } } }, {}],
+    ['priority', { priorities: { kind: 'ok', data: { priorities: [{ id: 3, isDeleted: true }] } } }, {}],
+    ['field_policy', { policy: { kind: 'ok', data: { requiredKeys: ['what3words'] } } }, {}],
+    ['key_expiry', {}, { apiKeyExpiresOn: '2026-11-17' }],
+    ['core_reachable', { priorities: { kind: 'retryable', reason: 'timeout' } }, {}],
+    ['core_reachable', { policy: { kind: 'rejected', httpStatus: 404, message: 'secret text' } }, {}],
+  ];
+  it.each(failing)('refuses with 409 naming the failing check %s', async (check, answers, definition) => {
+    const { ctx, call } = await inactive(core(answers), definition);
+    const res = await call('POST', ACTIVATE);
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.code).toBe('startup_check_failed');
+    expect(res.json().error.message).toContain(check);
+    expect(res.json().failedChecks).toEqual([{ check, detail: expect.any(String) }]);
+    expect(res.body).not.toContain('secret text');
+    const s = await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID);
+    expect(s.lifecycle).toBe('inactive');
+    expect(s.paused_reason).toBeNull();
+    // A check that got an answer is recorded for the list; an unreachable Core records nothing.
+    expect(s.check_status).toBe(check === 'core_reachable' ? 'unknown' : 'unhealthy');
+    expect(ctx.alerts.alerts).toEqual([]);
+  });
+
+  it('names every failing check', async () => {
+    const c = core({ types: { kind: 'ok', data: { names: [] } } });
+    const { call } = await inactive(c, { priorityId: 9, apiKeyExpiresOn: '2026-01-01' });
+    const checks = (await call('POST', ACTIVATE)).json().failedChecks as { check: string }[];
+    expect(checks.map((f) => f.check)).toEqual(['call_type', 'priority', 'key_expiry']);
+  });
+
+  it('is a harmless 200 on an active department, without calling Core', async () => {
+    const c = core({ types: { kind: 'auth', httpStatus: 401 } });
+    const { call } = await setup({ core: c });
+    const res = await call('POST', ACTIVATE);
+    expect(res.statusCode).toBe(200);
+    expect(res.json().lifecycle).toBe('active');
+    expect(c.n).toBe(0);
+  });
+
+  it('refuses a paused department and points to resume, without calling Core', async () => {
+    const c = core();
+    const { ctx, call } = await setup({ core: c });
+    await pauseDelivery(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), 'x');
+    const res = await call('POST', ACTIVATE);
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.code).toBe('department_paused');
+    expect(res.json().error.message).toContain('resume');
+    expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).lifecycle).toBe('paused');
+    expect(c.n).toBe(0);
+  });
+
+  it('checks that department’s own Core and activates only it', async () => {
+    const a = core();
+    const b = core();
+    const { ctx, call } = await twoDepartments({ a, b });
+    await ctx.db.updateTable('department_state').set({ lifecycle: 'inactive' }).execute();
+    expect((await call('POST', '/admin/v1/departments/dept-b/activate')).statusCode).toBe(200);
+    expect([a.n, b.n]).toEqual([0, 3]);
+    expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).lifecycle).toBe('inactive');
+    expect((await getDepartmentState(ctx.db, 'dept-b')).lifecycle).toBe('active');
+  });
+
+  it('answers 404 for an unknown department', async () => {
+    const { call } = await setup();
+    expect((await call('POST', '/admin/v1/departments/nowhere/activate')).statusCode).toBe(404);
   });
 });
 

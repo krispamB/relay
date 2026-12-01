@@ -1,8 +1,7 @@
 import { Type } from '@sinclair/typebox';
 import type { PublicApp } from '../app.js';
 import type { AppContext } from '../context.js';
-import { soleDepartment } from '../departments/registry.js';
-import { getDepartmentState, unavailableReason } from '../departments/state.js';
+import { anyAvailable } from '../departments/state.js';
 import { errors } from '../errors.js';
 
 const ErrorResponse = Type.Object({
@@ -50,11 +49,9 @@ export async function intakeRoutes(app: PublicApp, ctx: AppContext): Promise<voi
       if (!intake) throw errors.notFound();
       if (!intake.enabled) throw errors.gone();
 
-      let available = true;
-      if (!intake.demo) {
-        const state = await getDepartmentState(ctx.db, soleDepartment(ctx).id);
-        available = unavailableReason(state, ctx.clock.now()) === undefined;
-      }
+      // An intake names no department and the caller's location is unknown here (PRD §18.1), so a
+      // real intake is available while any department is. POST /v1/sos decides for the actual fix.
+      const available = intake.demo || (await anyAvailable(ctx, ctx.clock.now()));
       return {
         intakeCode: intake.code,
         displayName: intake.displayName,

@@ -28,6 +28,7 @@ export const ALERT_CODES = {
   submissionFailed: 'submission_failed',
   coreRejected: 'core_rejected_call',
   keyExpiring: 'resgrid_key_expiring',
+  keyExpired: 'resgrid_key_expired',
   unknownCallState: 'unknown_call_state',
   queueBacklog: 'queue_backlog',
   automaticBlock: 'automatic_block',

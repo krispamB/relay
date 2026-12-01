@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildPublicApp } from '../../src/app.js';
 import { DAY } from '../../src/clock.js';
+import { DepartmentRegistry } from '../../src/departments/registry.js';
 import { pauseDelivery } from '../../src/departments/state.js';
 import { parseIntakes } from '../../src/intakes.js';
 import {
@@ -12,6 +13,8 @@ import {
   setTestDepartmentState,
   TEST_DEPARTMENT_ID,
   TEST_INTAKE_CODE,
+  testDefinition,
+  unusedCore,
 } from '../helpers/context.js';
 
 beforeEach(() => resetDb());
@@ -105,6 +108,29 @@ describe('GET /v1/intake/:intakeCode', () => {
       ctx.clock.advance(2000);
       expect((await get(TEST_INTAKE_CODE)).json().available).toBe(false);
       expect((await get(DEMO_INTAKE_CODE)).json().available).toBe(true);
+    });
+
+    it('is true while any department can take an SOS, false only when none can', async () => {
+      const departments = new DepartmentRegistry(
+        [TEST_DEPARTMENT_ID, 'dept-b'].map((id) => ({
+          id,
+          definition: testDefinition({ id }),
+          core: unusedCore(),
+        })),
+      );
+      const ctx = createTestContext({ departments });
+      await ctx.db
+        .insertInto('department_state')
+        .values({ department_id: 'dept-b', lifecycle: 'active' })
+        .execute();
+      await markHealthy(ctx, 'dept-b');
+      const app = await buildPublicApp(ctx);
+      const available = async () =>
+        (await app.inject({ method: 'GET', url: `/v1/intake/${TEST_INTAKE_CODE}` })).json().available;
+      // The first department has never been checked; the second can take an SOS.
+      expect(await available()).toBe(true);
+      await pauseDelivery(ctx.db, 'dept-b', ctx.clock.now(), 'test');
+      expect(await available()).toBe(false);
     });
 
     it('is false when no check has ever passed', async () => {

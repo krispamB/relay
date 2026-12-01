@@ -4,7 +4,6 @@ import { ALERT_CODES } from '../../src/alerts.js';
 import { HOUR, MINUTE, SECOND } from '../../src/clock.js';
 import type { CoreClient } from '../../src/core/types.js';
 import { attemptDelivery } from '../../src/delivery/deliver.js';
-import { soleDepartment } from '../../src/departments/registry.js';
 import { getDepartmentState, pauseDelivery } from '../../src/departments/state.js';
 import {
   CLOSED_INTERVAL_MS,
@@ -682,7 +681,7 @@ describe('status poller: robustness', () => {
     const ctx = mockContext(mock);
     const r = await deliverToMock(ctx);
     const throwing: CoreClient = {
-      ...soleDepartment(ctx).core,
+      ...ctx.departments.get(TEST_DEPARTMENT_ID)!.core,
       getPendingCalls: async () => {
         throw new Error('boom');
       },

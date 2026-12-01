@@ -196,11 +196,20 @@ export async function setTestDepartmentState(
     .execute();
 }
 
-/** Installs the test registry’s coverage through the same sync used at boot. */
+/**
+ * Installs the test registry’s coverage through the same sync used at boot, then makes the
+ * departments it added active, as an operator would (a new one boots inactive, PRD §18.6).
+ */
 export async function syncTestDepartments(ctx: Pick<AppContext, 'db' | 'departments'>): Promise<void> {
   const definitions = ctx.departments.all.map((d) => d.definition);
   const env = Object.fromEntries(definitions.map((d) => [d.apiKeyEnv, TEST_API_KEY]));
-  await syncDepartments(ctx.db, definitions, env, { referenceLayer: testGrid3Layer });
+  const { created } = await syncDepartments(ctx.db, definitions, env, { referenceLayer: testGrid3Layer });
+  if (created.length === 0) return;
+  await ctx.db
+    .updateTable('department_state')
+    .set({ lifecycle: 'active' })
+    .where('department_id', 'in', created)
+    .execute();
 }
 
 /** Marks the startup check as passed "now", so the department is available (PRD §6.4). */

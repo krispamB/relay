@@ -30,6 +30,21 @@ export async function anyPaused(ctx: {
   return row !== undefined;
 }
 
+/** Whether any served department can take an SOS right now. */
+export async function anyAvailable(
+  ctx: { db: Db; departments: { all: readonly { id: string }[] } },
+  now: Date,
+): Promise<boolean> {
+  const ids = ctx.departments.all.map((d) => d.id);
+  if (ids.length === 0) return false;
+  const rows = await ctx.db
+    .selectFrom('department_state')
+    .selectAll()
+    .where('department_id', 'in', ids)
+    .execute();
+  return rows.some((row) => unavailableReason(row, now) === undefined);
+}
+
 export function isPaused(state: Pick<DepartmentStateRow, 'lifecycle'>): boolean {
   return state.lifecycle === 'paused';
 }
@@ -64,6 +79,16 @@ export async function pauseDelivery(
   return Number(res.numUpdatedRows) > 0;
 }
 
+/** Makes an inactive department active. Does nothing to an active or paused one. */
+export async function activateDepartment(db: Db, departmentId: string): Promise<void> {
+  await db
+    .updateTable('department_state')
+    .set({ lifecycle: 'active' })
+    .where('department_id', '=', departmentId)
+    .where('lifecycle', '=', 'inactive')
+    .execute();
+}
+
 /** Makes a paused department active again. Does nothing to an active or inactive one. */
 export async function resumeDelivery(db: Db, departmentId: string): Promise<void> {
   await db
@@ -77,7 +102,8 @@ export async function resumeDelivery(db: Db, departmentId: string): Promise<void
 export interface CheckResult {
   status: 'ok' | 'unhealthy';
   detail?: string;
-  required: { location: boolean; address: boolean; name: boolean };
+  /** What the field policy requires. Left as it was when the check did not get that far. */
+  required?: { location: boolean; address: boolean; name: boolean };
 }
 
 /** Records a completed startup / hourly check. A check that could not reach Core is not recorded here. */
@@ -94,9 +120,13 @@ export async function recordCheck(
       check_detail: result.detail ?? null,
       check_at: now,
       ...(result.status === 'ok' ? { check_ok_at: now } : {}),
-      required_location: result.required.location,
-      required_address: result.required.address,
-      required_name: result.required.name,
+      ...(result.required
+        ? {
+            required_location: result.required.location,
+            required_address: result.required.address,
+            required_name: result.required.name,
+          }
+        : {}),
     })
     .where('department_id', '=', departmentId)
     .execute();

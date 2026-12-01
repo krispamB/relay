@@ -5,19 +5,22 @@ import { ALERT_CODES } from '../alerts.js';
 import { DAY } from '../clock.js';
 import type { AppContext } from '../context.js';
 import { phoneHash } from '../crypto.js';
-import type { Block, SubmissionStatus } from '../db/types.js';
-import { type Department, soleDepartment } from '../departments/registry.js';
+import type { Block } from '../db/types.js';
+import type { Department } from '../departments/registry.js';
 import {
+  activateDepartment,
+  anyPaused,
   getDepartmentState,
   isPaused,
   pauseDelivery,
   resumeDelivery,
-  unavailableReason,
 } from '../departments/state.js';
 import { ApiError, errors } from '../errors.js';
 import { newBlockId } from '../ids.js';
+import { checkForActivation } from '../jobs/policyChecker.js';
 import { METRICS } from '../metrics.js';
 import type { AdminApp } from './app.js';
+import { DepartmentBody, departmentHealth, OpenSubmissionsBody, QueueBody } from './departmentHealth.js';
 
 const NullableString = Type.Union([Type.String(), Type.Null()]);
 const NullableNumber = Type.Union([Type.Number(), Type.Null()]);
@@ -31,21 +34,13 @@ const StateBody = Type.Object({
 });
 
 const HealthBody = Type.Object({
-  paused: Type.Boolean(),
-  pausedReason: NullableString,
-  pausedAt: NullableString,
-  available: Type.Boolean(),
-  unavailableReason: NullableString,
-  check: Type.Object({
-    status: Type.String(),
-    detail: NullableString,
-    at: NullableString,
-    okAt: NullableString,
+  paused: Type.Boolean({ description: 'True while any department is paused.' }),
+  available: Type.Boolean({
+    description: 'True while every active or paused department can take an SOS, and there is one.',
   }),
-  required: Type.Object({ location: Type.Boolean(), address: Type.Boolean(), name: Type.Boolean() }),
-  resgridKey: Type.Object({ expiresOn: Type.String(), daysRemaining: Type.Number() }),
-  queue: Type.Object({ depth: Type.Number(), oldestAgeSeconds: NullableNumber }),
-  openSubmissions: Type.Object({ queued: Type.Number(), received: Type.Number(), dispatched: Type.Number() }),
+  queue: QueueBody,
+  openSubmissions: OpenSubmissionsBody,
+  departments: Type.Array(DepartmentBody),
 });
 
 const SubmissionBody = Type.Object({
@@ -131,58 +126,55 @@ export async function adminRoutes(app: AdminApp, ctx: AppContext): Promise<void>
   };
 
   app.get('/admin/v1/health', { schema: { response: { 200: HealthBody } } }, async () => {
-    const now = clock.now();
-    const s = await getDepartmentState(db, soleDepartment(ctx).id);
-    const reason = unavailableReason(s, now);
-
-    const open = await db
-      .selectFrom('submissions')
-      .select(['status', (eb) => eb.fn.countAll<string>().as('n')])
-      .where('is_demo', '=', false)
-      .where('status', 'in', ['queued', 'received', 'dispatched'])
-      .groupBy('status')
-      .execute();
-    const counts: Record<string, number> = { queued: 0, received: 0, dispatched: 0 };
-    for (const r of open) counts[r.status as SubmissionStatus] = Number(r.n);
-
-    const oldest = await db
-      .selectFrom('submissions')
-      .select((eb) => eb.fn.min('accepted_at').as('oldest'))
-      .where('is_demo', '=', false)
-      .where('status', '=', 'queued')
-      .executeTakeFirst();
-    const oldestAt = oldest?.oldest ?? null;
-
-    const expiresOn = soleDepartment(ctx).definition.apiKeyExpiresOn;
-    const daysRemaining = Math.floor((new Date(`${expiresOn}T00:00:00Z`).getTime() - now.getTime()) / DAY);
-
+    const { departments, total } = await departmentHealth(ctx);
+    // An inactive department takes no SOS by choice, so it says nothing about the relay's health.
+    const serving = departments.filter((d) => d.lifecycle !== 'inactive');
     return {
-      paused: isPaused(s),
-      pausedReason: s.paused_reason,
-      pausedAt: iso(s.paused_at),
-      available: reason === undefined,
-      unavailableReason: reason ?? null,
-      check: {
-        status: s.check_status,
-        detail: s.check_detail,
-        at: iso(s.check_at),
-        okAt: iso(s.check_ok_at),
-      },
-      required: { location: s.required_location, address: s.required_address, name: s.required_name },
-      resgridKey: { expiresOn, daysRemaining },
-      queue: {
-        depth: counts.queued ?? 0,
-        oldestAgeSeconds: oldestAt
-          ? Math.max(0, Math.floor((now.getTime() - oldestAt.getTime()) / 1000))
-          : null,
-      },
-      openSubmissions: {
-        queued: counts.queued ?? 0,
-        received: counts.received ?? 0,
-        dispatched: counts.dispatched ?? 0,
-      },
+      paused: departments.some((d) => d.lifecycle === 'paused'),
+      available: serving.length > 0 && serving.every((d) => d.available),
+      ...total,
+      departments,
     };
   });
+
+  app.get(
+    '/admin/v1/departments',
+    { schema: { response: { 200: Type.Object({ departments: Type.Array(DepartmentBody) }) } } },
+    async () => ({ departments: (await departmentHealth(ctx)).departments }),
+  );
+
+  // PRD §18.6: inactive → active, once the department's startup checks pass against its own Core.
+  app.post(
+    '/admin/v1/departments/:id/activate',
+    { schema: { params: DepartmentParams, response: { 200: StateBody } } },
+    async (req) => {
+      const department = departmentOf(req.params.id);
+      const s = await getDepartmentState(db, department.id);
+      if (s.lifecycle === 'active') return stateView(department);
+      if (isPaused(s)) {
+        throw new ApiError(
+          409,
+          'department_paused',
+          'The department is paused. Use resume, which checks its API key first.',
+        );
+      }
+      const failed = await checkForActivation(ctx, department);
+      if (failed.length > 0) {
+        const named = failed.map((f) => `${f.check} (${f.detail})`).join('; ');
+        req.log.warn({ department: department.id, checks: failed.map((f) => f.check) }, 'activation refused');
+        throw new ApiError(
+          409,
+          'startup_check_failed',
+          `Activation refused, the department stays inactive. Failed: ${named}`,
+          undefined,
+          { failedChecks: failed },
+        );
+      }
+      await activateDepartment(db, department.id);
+      req.log.info({ department: department.id }, 'department activated by an operator');
+      return stateView(department);
+    },
+  );
 
   // PRD §8.4, §18.6: pause and resume act on one department. Other departments keep delivering.
   app.post(

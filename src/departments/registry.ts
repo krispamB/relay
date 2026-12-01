@@ -49,13 +49,3 @@ export function createDepartmentRegistry(
     referenceLayerHash,
   );
 }
-
-/**
- * Transitional default for the legacy intake, admin endpoints, and Core pollers. These serve the
- * first configured department until the per-department admin and polling work lands (#15, #16).
- */
-export function soleDepartment(ctx: { departments: DepartmentRegistry }): Department {
-  const department = ctx.departments.all[0];
-  if (!department) throw new Error('no departments configured');
-  return department;
-}

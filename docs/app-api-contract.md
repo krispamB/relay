@@ -171,7 +171,7 @@ Intake codes are 6 to 32 characters of `A-Z a-z 0-9 -`.
 | `emergencyPhone` | string | The number for the "Call" button. Show it on every screen. |
 | `natures` | array of `{ id: string, label: string }` | Display list. Not sent on SOS in the live flow. |
 | `requireVerifiedPhone` | boolean | Always `false` in the pilot ([§11](#11-what-is-deliberately-not-available)). |
-| `available` | boolean | `false` while the relay cannot deliver an SOS for this intake. |
+| `available` | boolean | Real intake: `false` only while **no** department can take an SOS. `true` says nothing about the caller's own location; only the SOS response does. Demo intake: always `true`. |
 | `demo` | boolean | `true` for the demo intake. It does not make an account a demo account ([§10](#10-demo-accounts)). |
 | `required.location` | boolean | `true` for the real intake and `false` for the demo intake. |
 | `required.address` | boolean | Always `false`: the relay fills in a placeholder when needed. |
@@ -228,7 +228,8 @@ There is no `nature`, `phone`, `name` or `details` field. Any of them is an unkn
 - The routed department can be unavailable: paused (for example its Core refused the relay's key),
   or its Core configuration is unverified or unhealthy. This returns 503 `unavailable`. A paused
   department still owns its area, so its callers get 503, not `out_of_coverage`, and are never
-  routed to a neighbour. Only an inactive department is excluded from coverage.
+  routed to a neighbour. Only an inactive department (for example one newly added and not yet
+  activated) is excluded from coverage.
 - The burst breaker (30 SOS per 10 minutes by default) counts per department: when it trips, that
   department's new SOS get 503 `intake_busy`, and other departments are not affected.
 
