@@ -9,6 +9,7 @@
 | **Talks to** | Resgrid Core (Sentinel) v4 REST API (`integration.md`) |
 | **Precedence** | For anything about Core, `integration.md` wins over this document. For the public `/v1` API, this document wins over `sos-app-PRD.md` (see §16). |
 | **App contract** | The app team works from `docs/app-api-contract.md` and `docs/openapi.json`. The **live SOS pilot** is specified in `docs/live-sos-plan.md`; where that plan changes behaviour, it wins over this PRD until this document is updated. |
+| **Multiple departments** | §18 (issue [#5](https://github.com/krispamB/relay/issues/5)) makes the relay multi-department with location-based routing. Where §18 and an earlier section disagree, §18 wins. |
 
 Section numbers are kept compatible with the references in `sos-app-PRD.md` and `integration.md` (§5 Core, §6 department, §7.2 to §7.5 public API, §8 delivery, §10.2 pinning, §10.5 retention, §13.2 startup checks).
 
@@ -18,11 +19,11 @@ Section numbers are kept compatible with the references in `sos-app-PRD.md` and 
 
 The relay is the only server the public SOS app talks to. For the **live SOS pilot**, a **signed-in user**
 sends a one-tap SOS with their access token (no device registration or attestation), the relay creates a
-**pending call** in one Resgrid department, accepts an optional **voice recording** attached via Core
+**pending call** in the Resgrid department whose coverage area contains the caller's location (§18), accepts an optional **voice recording** attached via Core
 `SaveCallFile`, and streams **live call and unit status** to the app over a WebSocket. Detail:
 [`docs/live-sos-plan.md`](docs/live-sos-plan.md).
 
-The relay holds the department's Resgrid API key. The app holds no secret.
+The relay holds each department's Resgrid API key. The app holds no secret.
 
 The rule that shapes most decisions here: **never let a caller believe an SOS reached dispatch when it did not.** When the relay cannot deliver, it says so quickly, so the caller phones instead.
 
@@ -39,7 +40,7 @@ The rule that shapes most decisions here: **never let a caller believe an SOS re
 - G6. Tell an operator at once when SOS delivery is broken.
 
 ### Non-goals (v1 / pilot)
-- More than one department. The schema is single-tenant; a second department is a later migration.
+- ~~More than one department.~~ Now in scope: see §18.
 - SMS phone verification before public release (pilot uses password + phone only; plan §9).
 - Device registration, Play Integrity and App Attest on the SOS path (removed for pilot; plan D2, D19).
 - Cancelling or editing an SOS.
@@ -89,7 +90,7 @@ The rule that shapes most decisions here: **never let a caller believe an SOS re
 - Read `Status` in the envelope, not just the HTTP code. Not found is `"not_found"`.
 - Timeouts: 6 s for `SaveCall`, 5 s for reads.
 - Log Core's `RequestId` with every call.
-- One Core call at a time for delivery. Never poll a call faster than once per 15 s.
+- One Core call at a time for delivery **per department**, with a total in-flight cap per Core base URL (§18.6). Never poll a call faster than once per 15 s.
 
 ### 5.3 Never-send list
 The `SaveCall` body is built from an allowlist of twelve fields (`integration.md` §4.2). Empty values are omitted, never sent as `null`, `""` or `[]`. A unit test fails if any other key appears.
@@ -99,7 +100,7 @@ The `SaveCall` body is built from an allowlist of twelve fields (`integration.md
 ## 6. Department and intakes
 
 ### 6.1 Department
-One department, configured by environment (§13.1): Core base URL, API key, key expiry date, call type name, priority id. The key is never written to the database.
+**Superseded by §18.** Each department is defined in the repo (§18.2): Core base URL, the name of the env var holding its API key, key expiry date, call type name, priority id, display name, emergency phone and coverage geometry. Keys are never written to the database. Intakes (§6.2) remain only for the demo intake and old clients.
 
 ### 6.2 Intakes
 Intakes are defined in a JSON file named by `INTAKES_FILE`, or inline in `INTAKES_JSON` (for Railway, which has no file to mount), and validated at startup.
@@ -116,7 +117,7 @@ Intakes are defined in a JSON file named by `INTAKES_FILE`, or inline in `INTAKE
 `requireVerifiedPhone: true` is rejected at startup, because verification is not built (§7.3).
 
 ### 6.3 Demo intake
-For store reviewers and production smoke tests.
+For store reviewers and production smoke tests. **Reached by demo accounts (§18.8)**: every SOS from a user flagged `demo` goes here, wherever the user is.
 
 - The whole public path runs for real: attestation, validation, limits, idempotency, receipt.
 - The delivery worker **never calls Core** for a demo submission. It marks it `received` at once.
@@ -125,7 +126,7 @@ For store reviewers and production smoke tests.
 - A test proves a demo submission can never reach the Core client.
 
 ### 6.4 Availability
-The real intake is **unavailable** when any of these is true:
+Availability is **per department** (§18.6). A department is **unavailable** when any of these is true, or when it is not `active`:
 - delivery is paused (§8.4);
 - the last policy check found a requirement the relay cannot meet (§13.3);
 - the configured call type or priority was not found in Core (§13.2);
@@ -354,7 +355,7 @@ Defaults; all are configuration.
 | SOS per phone number | 3 per 24 h | 429 |
 | SOS per IP address | 10 per hour | 429 |
 | Registrations per IP address | 10 per hour | 429 |
-| Whole intake | 30 SOS per 10 min | 503, critical alert |
+| Whole department (burst breaker) | 30 SOS per 10 min, per department | 503, critical alert |
 | Status polls per receipt | 1 per 5 s | 429 |
 | Any request, per IP address | 120 per minute | 429 |
 
@@ -432,7 +433,7 @@ Served on `ADMIN_PORT`, which is not exposed publicly. `Authorization: Bearer <A
 | `GET /metrics` | Prometheus metrics |
 
 ### 11.2 Alerts
-One outbound webhook, `ALERT_WEBHOOK_URL`. Body:
+One central outbound webhook, `ALERT_WEBHOOK_URL`, which receives every alert. A department may name its own webhook (§18.7) and receives the alerts that concern it. Alerts about one department carry a `department` field, and de-duplication is per code and department. Body:
 ```json
 { "severity": "critical", "code": "delivery_paused", "text": "[critical] SOS delivery paused: Core returned 401",
   "reference": null, "receiptId": null, "at": "2026-11-17T14:03:22Z" }
@@ -451,7 +452,7 @@ The `text` field makes the body usable by Slack and Discord webhooks as it is.
 - With no webhook configured, alerts are logged only, and startup logs a warning.
 
 ### 11.3 Metrics
-Counters for submissions by outcome, Core calls by endpoint and result, attestation results by platform, rate-limit refusals by rule. Histograms for Core latency and `POST /v1/sos` latency. Gauges for queue depth, oldest queued age and paused state.
+Metrics that concern a department carry a `department` label. `sos_out_of_coverage_total{grid3_state}` counts refused out-of-coverage SOS (§18.4). Counters for submissions by outcome, Core calls by endpoint and result, attestation results by platform, rate-limit refusals by rule. Histograms for Core latency and `POST /v1/sos` latency. Gauges for queue depth, oldest queued age and paused state.
 
 ---
 
@@ -465,7 +466,8 @@ Counters for submissions by outcome, Core calls by endpoint and result, attestat
 | `submission_events` | submission id, from status, to status, time, cause |
 | `strikes` | subject type (device or phone), subject, submission id, expiry |
 | `blocks` | subject type, subject, reason, source (automatic or manual), expiry |
-| `relay_state` | single row: paused flag, reason and time; last policy check result and time; last startup check time |
+| `relay_state` | single row: global job state only. Pause, policy check and startup check state move to `department_state` (§18.9). |
+| `department_state`, `department_geometries`, `grid3_states` | §18.9 |
 | `alert_log` | alert code, last sent time (for de-duplication) |
 
 Key indexes: unique `(device_id, idempotency_key)`; unique `reference`; partial unique on `device_id` where status is `queued`, `received` or `dispatched`; the queue index on `(status, next_attempt_at)`.
@@ -482,8 +484,8 @@ Key indexes: unique `(device_id, idempotency_key)`; unique `reference`; partial 
 | `DATABASE_URL` | Postgres |
 | `RUN_JOBS` | `false` to run the HTTP servers only |
 | `CLIENT_IP_HEADER` | Header holding the client address. On Railway: `x-real-ip`. Required when `NODE_ENV=production`, because behind a proxy every caller would otherwise share one address and one rate limit; `ALLOW_SOCKET_IP_IN_PRODUCTION=true` overrides this for a relay reached directly. |
-| `RESGRID_API_BASE`, `RESGRID_API_KEY`, `RESGRID_API_KEY_EXPIRES_ON` | Core |
-| `RESGRID_CALL_TYPE_NAME`, `RESGRID_PRIORITY_ID` | Call defaults |
+| ~~`RESGRID_API_BASE`, `RESGRID_API_KEY`, `RESGRID_API_KEY_EXPIRES_ON`, `RESGRID_CALL_TYPE_NAME`, `RESGRID_PRIORITY_ID`~~ | Replaced by department definitions (§18.2). Each department's key lives in the env var its definition names. |
+| `FALLBACK_EMERGENCY_PHONE`, `MAX_MARGIN_M`, `CORE_HOST_MAX_IN_FLIGHT` | §18 (defaults `112`, `2000`, `4`) |
 | `INTAKES_FILE` or `INTAKES_JSON` | Path to the intake definitions, or the JSON itself |
 | `ATTESTATION_MODE`, `ALLOW_PERMISSIVE_IN_PRODUCTION` | §10.1 |
 | `ANDROID_PACKAGE_NAME`, `ANDROID_CERT_SHA256`, `GOOGLE_SERVICE_ACCOUNT_JSON` | Play Integrity |
@@ -496,7 +498,7 @@ Key indexes: unique `(device_id, idempotency_key)`; unique `reference`; partial 
 The process exits with a clear message if a required value is missing or malformed. `.env.example` documents every variable.
 
 ### 13.2 Startup checks
-Run at start and then hourly, unless paused.
+Run **per department** (§18.6) at activation, at start and then hourly, unless that department is paused. Department sync and validation (§18.3) run before any of these and stop the process on failure.
 1. `GetAllCallTypes`: the configured name matches a `Name` exactly.
 2. `GetAllCallPriorites`: the configured id exists and is not deleted.
 3. `GetNewCallFieldPolicy`: see §13.3.
@@ -524,7 +526,8 @@ Outcomes:
 Deployment itself is outside this build. The repo carries what it needs.
 
 - **Image:** multi-stage `Dockerfile`, Node 22, non-root user.
-- **Local:** `docker-compose.yml` runs the relay, Postgres and the mock Core.
+- **Local:** `docker-compose.yml` runs the relay, Postgres with PostGIS and the mock Core.
+- **Database:** Postgres 16 with PostGIS 3.4 or later (§18.3), from a `postgis/postgis` image on Railway.
 - **Migrations:** `npm run migrate`, run as a pre-deploy step, never at boot.
 - **Static egress:** enable Railway's static outbound IPs (Pro plan) and put the addresses in the Resgrid key's allowlist. They change if the service moves region, and may be shared with other Railway customers, so the allowlist narrows where a leaked key works but not to this service alone.
 - **Public and admin ports:** the public domain targets `PORT`. `ADMIN_PORT` is reachable only on the private network.
@@ -599,4 +602,100 @@ TypeScript strict, ES modules, Node 22, npm. Fastify 5. TypeBox schemas, with an
 | R6 | 24-hour forced close | A call still active after 24 hours shows "Closed" in the app. |
 | R7 | Unverified phone numbers | The per-phone limit and manual phone blocks can be dodged by typing another number, and a stranger's number can be given in hoaxes. That is why phone strikes only raise an alert for an operator to judge, and never block automatically (§9.2). |
 | R8 | Shared static egress IP | See §14. |
-| R9 | Single department | A second department needs a schema migration and per-department config. |
+| R9 | ~~Single department~~ | Addressed by §18. |
+| R10 | GRID3 license | The license and attribution terms for the GRID3 Operational State Boundaries dataset are unconfirmed. Ward v3.0 is CC BY-SA 4.0, and the coverage bundle redistributes geometry to apps. Confirm before launch. |
+| R11 | Operational boundaries | GRID3 boundaries are not government-validated. Disputed border communities are handled with a custom polygon (§18.2). |
+| R12 | Margin tuning | The 2 km default `MAX_MARGIN_M` should be checked against pilot `accuracyM` data near department edges. |
+
+---
+
+## 18. Multiple departments
+
+Tracking issue: [#5](https://github.com/krispamB/relay/issues/5). Where this section and an earlier one disagree, this section wins.
+
+### 18.1 Principles
+- **The relay decides the department, from the caller's location.** The app never names it for a real SOS. `intakeCode` is ignored on real SOS and kept only for the demo intake and old clients.
+- **The app's coverage check is advisory** (§18.5). It exists for UX before the tap and for offline use. The relay's answer is final.
+- **A real SOS requires a usable location.** `address` is extra text for the dispatcher. An address-only real SOS is 400 `location_required`.
+- **One owner per point.** Coverage areas of defined departments never overlap.
+- **Definitions in the repo, state in Postgres.** Geometry and Core settings change rarely and are reviewed in PRs. Pausing and activating happen in seconds through the admin API.
+
+### 18.2 Department definitions
+One definition per department in the repo, baked into the image:
+
+| Field | Notes |
+|---|---|
+| `id` | Stable slug, e.g. `lagos`. |
+| `displayName`, `emergencyPhone` | Shown in the coverage bundle and in the live snapshot. |
+| `coreBaseUrl` | Per department. Most states run their own Core; some may share one. |
+| `apiKeyEnv` | Name of the env var holding the key. The key is never stored. |
+| `apiKeyExpiresOn`, `callTypeName`, `priorityId` | As the old `RESGRID_*` settings. |
+| `maxMarginM` | Optional override of `MAX_MARGIN_M` (default 2000). 0 accepts nothing from across the border. |
+| `alertWebhookEnv` | Optional. Name of the env var holding the department's alert webhook. |
+| `geometry` | `{ "grid3State": "<GRID3 code>" }` or a custom GeoJSON (multi)polygon file. |
+
+A **GRID3 reference layer** holding all 37 state units is committed in the repo with its dataset version and source checksum, produced by an import script from a downloaded GRID3 file (coordinates rounded, rings repaired). It provides state geometry and the containment check.
+
+Per-intake natures are dropped. In the live flow natures are display-only and the relay sends `SOS_NATURE_TEXT`.
+
+### 18.3 Boot sync and validation (PostGIS)
+At boot the relay syncs the definitions and the reference layer into PostGIS under an advisory lock, and refuses to start on any of:
+- invalid geometry that cannot be repaired;
+- a custom geometry that is not within its claimed GRID3 state, buffered by about 50 m;
+- two **defined** departments that overlap (intersection area above a small tolerance). Checked across every definition, whatever its runtime state, so activating or pausing can never create an overlap;
+- a missing `apiKeyEnv` value.
+
+To carve a smaller department out of a state, one PR adds the new definition and shrinks the parent. Activate the new department right after deploying: until then its interior is uncovered.
+
+### 18.4 Routing (`POST /v1/sos`)
+1. The fix is inside an **active** department's coverage (`ST_Covers`) → that department.
+2. Otherwise, the nearest active department within `min(accuracyM, maxMarginM)` (`ST_DWithin` / `ST_Distance` on `geography`) → that department. A fix without `accuracyM` has a margin of 0.
+3. Otherwise → `out_of_coverage`, with `fallbackPhone` (`FALLBACK_EMERGENCY_PHONE`, default `112`) in the error body. Nothing is saved, and the refusal happens before limits are counted. The relay increments `sos_out_of_coverage_total{grid3_state}` (from the reference layer, or `outside_ng`) and stores and logs nothing about the person or position.
+
+The submission records the department, how it was routed (`inside` / `margin`), the distance outside the edge, and the config version. A `margin` route adds a note line, e.g. `Fix 340 m outside coverage edge, accuracy ±800 m`. If the routed department is unavailable (§6.4), the answer is 503 as before. An open SOS stays with its department for life, even if the caller moves.
+
+### 18.5 Coverage bundle: `GET /v1/coverage`
+Public, no auth, strong `ETag`, 304 on `If-None-Match`, CDN-cacheable.
+
+```json
+{ "version": "<content hash>", "generatedAt": "…", "fallbackPhone": "112",
+  "departments": [ { "id": "lagos", "displayName": "…", "emergencyPhone": "…", "geometry": { "type": "MultiPolygon", "coordinates": [] } } ] }
+```
+
+- Only `active` departments. Pausing or activating one changes `version`.
+- Geometry is simplified as one coverage (`ST_CoverageSimplify`, about 100–200 m) so shared borders stay shared.
+- The app checks locally, treats anything within about 1 km of a covered area as covered, refetches on open, and never lets a bundle older than about 24 h block a send. Location never leaves the phone until an SOS.
+
+### 18.6 Per-department operation
+- **Lifecycle:** `inactive` → `active` ⇄ `paused`. A newly deployed department starts `inactive`. `POST /admin/v1/departments/:id/activate` is refused, naming the failing check, until that department's startup checks (§13.2) pass against its own Core.
+- **Pause and resume** are per department (`/admin/v1/departments/:id/pause`, `/resume`). A 401 or 403 from a department's Core pauses only that department.
+- **Delivery:** one Core call at a time per department, plus at most `CORE_HOST_MAX_IN_FLIGHT` (default 4) in-flight calls per Core base URL.
+- **Startup checks, the status poller, the live polling floor and the unit poller** run per department, each with its own Core client.
+- **Health:** `GET /admin/v1/departments` lists each department's state, availability, last check, key expiry, queue depth and oldest queued age.
+
+### 18.7 Abuse controls, alerts, metrics
+- **Shared across departments:** strikes, blocks, per-user and per-phone limits, and one open real SOS per user.
+- **Per department:** the burst breaker (§9.1).
+- **Alerts** concerning a department carry `department` and also go to that department's webhook if configured. The central webhook receives everything.
+- **Metrics** concerning a department carry a `department` label.
+
+### 18.8 Demo accounts
+`users` gains an operator-set `demo` flag (`POST`/`DELETE /admin/v1/users/:id/demo`). `GET /v1/me` returns `demo`. Every SOS from a demo account goes to the demo intake (§6.3): no geography, location optional, never Core. The app skips the coverage check and shows a permanent "DEMO — no help will come" banner. A member of the public can never enter demo mode.
+
+### 18.9 Data model and migration
+- PostGIS extension. `grid3_states` (code, name, geometry, dataset version), `department_geometries` (department id, source tag, geometry, GiST index), `department_state` (department id, lifecycle, pause reason and time, last check result and time, unit poll claim).
+- `submissions` gains `department_id` (null for demo), `routed_how`, `routed_outside_m` and `routing_version`. `users` gains `demo`.
+- The current env-configured department becomes the first definition. Existing submissions are backfilled with its id, its pause and check state move to `department_state`, and the `RESGRID_*` env vars are removed.
+
+### 18.10 Public API summary
+| Change | Detail |
+|---|---|
+| `POST /v1/sos` | Real SOS requires `location`. `intakeCode` ignored. New 4xx `out_of_coverage` with `fallbackPhone`. |
+| `GET /v1/coverage` | New (§18.5). |
+| `GET /v1/me` | Adds `demo`. |
+| Live snapshot and status | Carry the handling department's `displayName` and `emergencyPhone`. |
+| `X-App-Version` | Accepted and logged on every request. Not enforced yet. |
+| `GET /v1/intake/:code` | Kept for the demo intake and old clients. |
+
+### 18.11 Out of scope
+Department self-service and roles; explicit failover between departments (`fallbackDepartmentId`, a later addition on top of non-overlap); geocoding; address-only real SOS; a per-state fallback number; enforcing a minimum app version; GRID3 LGA and ward layers; app-side implementation.
