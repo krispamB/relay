@@ -1,6 +1,6 @@
 # sos-relay
 
-The relay is the only server the public SOS mobile app talks to. Signed-in users send a **one-tap SOS**; the relay applies abuse limits, creates a **pending call** in one Resgrid (Core) department, accepts an optional **voice recording**, and reports call and unit status back to the app: `queued`, `received`, `dispatched`, `closed` or `failed`, plus a live snapshot (status, recording, units while watching). It holds the department's Resgrid API key; the app holds no secret. One Node 22 / Fastify 5 / TypeScript process, with Postgres as its only stateful dependency.
+The relay is the only server the public SOS mobile app talks to. Signed-in users send a **one-tap SOS**; the relay routes real SOS by location, applies abuse limits, creates a **pending call** in the selected Resgrid (Core) department, accepts an optional **voice recording**, and reports call and unit status back to the app: `queued`, `received`, `dispatched`, `closed` or `failed`, plus a live snapshot (status, recording, units while watching). It holds the departments' Resgrid API keys; the app holds no secret. One Node 22 / Fastify 5 / TypeScript process, with Postgres as its only stateful dependency.
 
 | Read this | For |
 |---|---|
@@ -32,7 +32,7 @@ The database is Postgres 16 with PostGIS (`postgis/postgis:16-3.5-alpine`, amd64
 | Public API | `http://localhost:3000` |
 | Admin API | `http://localhost:3001` (bound to 127.0.0.1) |
 | Mock Core | `http://localhost:4010` (control endpoints under `/__control`) |
-| Intakes | `EXAMPLE-FD-01` (real path, delivers to the mock Core), `DEMO-INTAKE-01` (demo, never reaches Core) |
+| Legacy intake | `BAYELSA-SOS` |
 | Dev admin token | `dev-only-admin-token-not-for-production-000000001` |
 
 ### Walk-through with curl
@@ -42,7 +42,7 @@ Needs `curl` and `jq`. On a **clean** database each run needs a **fresh E.164 ph
 ```sh
 RELAY=http://localhost:3000
 MOCK=http://localhost:4010
-CODE=EXAMPLE-FD-01
+CODE=BAYELSA-SOS
 PHONE=+234802$(printf '%07d' $((RANDOM * RANDOM % 10000000)))
 CAPTURED=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
@@ -57,13 +57,13 @@ SIGNUP=$(curl -s -X POST $RELAY/v1/auth/signup \
 echo "$SIGNUP" | jq
 TOKEN=$(echo "$SIGNUP" | jq -r .session.accessToken)
 
-# 3. One-tap SOS: intakeCode and location (or address). Name and callback come from the account.
+# 3. One-tap SOS: send a location inside the example Bayelsa coverage.
 SOS_KEY=$(uuidgen | tr 'A-Z' 'a-z')
 SOS=$(curl -s -X POST $RELAY/v1/sos \
   -H "authorization: Bearer $TOKEN" \
   -H "idempotency-key: $SOS_KEY" \
   -H 'content-type: application/json' \
-  -d "{\"intakeCode\":\"$CODE\",\"location\":{\"lat\":6.524417,\"lon\":3.379206,\"accuracyM\":12,\"capturedAt\":\"$CAPTURED\",\"source\":\"gps\"}}")
+  -d "{\"location\":{\"lat\":4.9267,\"lon\":6.2676,\"accuracyM\":12,\"capturedAt\":\"$CAPTURED\",\"source\":\"gps\"}}")
 echo "$SOS" | jq
 RECEIPT=$(echo "$SOS" | jq -r .receiptId)
 
@@ -91,7 +91,7 @@ curl -s -X POST $MOCK/__control/calls/$CALL_ID/state -H 'content-type: applicati
 
 # 8. Optional: script units heading to this call for GetAllUnitStatuses (see mock-core/README.md).
 curl -s -X PUT $MOCK/__control/unit-statuses -H 'content-type: application/json' \
-  -d "[{\"UnitId\":214,\"Type\":\"Engine\",\"State\":\"En Route\",\"DestinationType\":2,\"DestinationId\":$CALL_ID,\"Latitude\":6.524,\"Longitude\":3.379}]"
+  -d "[{\"UnitId\":214,\"Type\":\"Engine\",\"State\":\"En Route\",\"DestinationType\":2,\"DestinationId\":$CALL_ID,\"Latitude\":4.9267,\"Longitude\":6.2676}]"
 
 # 9. The status poller reads Core every 15 s while a call is `received`, then every 60 s while `dispatched`
 # (faster while the app watches on GET /v1/live; see docs/app-api-contract.md).
@@ -105,9 +105,26 @@ curl -s "$MOCK/__control/files?callId=$CALL_ID" | jq
 
 Expected: step 3 returns HTTP 201 with `"status": "received"` and **no** `statusToken`; step 6 shows one call with `InitialState` 8; step 9 shows `"status": "dispatched"` and a snapshot with `"type": "state"`, `version`, and `recording.status`. A **user** may have one open SOS at a time (`queued`, `received` or `dispatched`), so a second step 3 with a new key returns 409 until the first is closed: dispatch then close it in step 7 with `{"state":1}` and wait for `"status": "closed"`, or sign up again with a new phone. `units` in the snapshot are filled only while the caller is **watching** (WebSocket subscribe and ping); over HTTP-only curl they stay empty even after step 8.
 
-To try the demo intake, use `"intakeCode":"DEMO-INTAKE-01"` in step 3: it answers `received` at once and never touches the mock Core, then moves to `dispatched` after 30 s and `closed` after 90 s.
+If you configure a demo intake, pass its `intakeCode` in step 3: it answers `received` at once and never touches the mock Core, then moves to `dispatched` after 30 s and `closed` after 90 s.
 
 Stop with `docker compose down` (add `-v` to drop the database).
+
+## Location routing
+
+The relay matches real fixes to active department coverage in PostGIS. Within coverage, it uses
+`ST_Covers`, including the boundary. Outside coverage, it picks the nearest eligible department
+using geography distances in metres, capped by location accuracy and the department's margin.
+Shared boundaries and exact distance ties use the department ID in ascending order.
+
+For each new real SOS, the relay stores the department, whether the fix was inside or matched by
+margin, and the outside distance in metres for a margin match. `routing_version` is the SHA-256
+of the parsed department definitions sorted by ID, including their resolved GeoJSON, and
+`MAX_MARGIN_M`. Existing and demo submissions have null routing metadata.
+
+Delivery and recording attachments use the stored department. The legacy intake and admin
+endpoints, startup policy checks, and status and unit polling still serve the first definition in
+the file. The shared worker, per-department administration, and pollers are tracked in issues
+#11, #15, and #16 respectively.
 
 ## Local development (no Docker for the app)
 
@@ -143,6 +160,8 @@ TEST_DATABASE_URL=postgres://user:pass@localhost:5432/relay_test npm test
 | `DATABASE_URL` | Required. The only stateful dependency. |
 | `DEPARTMENTS_FILE` | The department definitions (default `departments.json`, in the image). See [Departments](#departments). |
 | One API key variable per department | Named by the definition's `apiKeyEnv` (for Bayelsa, `BAYELSA_CORE_API_KEY`). Must start with `rgk_`, 40 to 100 characters. The relay refuses to start without it. The old `RESGRID_*` variables are gone; if any is still set the relay logs a warning and ignores it. |
+| `MAX_MARGIN_M` | Default 2000 m, also capped by location accuracy. The definition's `maxMarginM` overrides it for that department. A value of 0 disables the margin. |
+| `FALLBACK_EMERGENCY_PHONE` | Default `112`. Returned as `fallbackPhone` on a 422 `out_of_coverage`. |
 | `INTAKES_JSON` or `INTAKES_FILE` | The intakes (see `intakes.example.json`). `INTAKES_JSON` wins when both are set. |
 | `PHONE_HASH_SECRET`, `ADMIN_TOKEN` | At least 32 bytes each (`openssl rand -hex 32`). Changing the first orphans existing phone strikes and blocks. |
 | `AUTH_TOKEN_SECRET` | Required, at least 32 bytes (`openssl rand -hex 32`). Auth is always on: the SOS routes need the signed-in user's access token. It signs access tokens and derives refresh tokens and live unit keys: changing it signs every user out. |
@@ -274,7 +293,7 @@ One outbound webhook (`ALERT_WEBHOOK_URL`); body `{severity, code, text, referen
 
 | Code | Severity | Meaning | What to do |
 |---|---|---|---|
-| `delivery_paused` | critical | Core answered 401 or 403 to `SaveCall` or `SaveCallFile` (or an operator paused). No Core calls are made and new SOS get 503. If the 401/403 came during a caller's own request, that caller was answered 503 too and the SOS was marked `failed` (never delivered, even after resume; `GET /admin/v1/submissions/<reference>` shows `failure_reason: not sent: ...`). SOS already answered 202 `queued` wait, and fail at 30 minutes unless delivery resumes first. Repeats every 15 minutes while paused. | Find out why Core refuses the key: expired, revoked, wrong environment, relay egress IP not in the key's allowlist, or the key lacks `calls.create` / `calls.update` (403). Fix the key (a new key means updating the department's key variable, e.g. `BAYELSA_CORE_API_KEY`, and redeploying). **Then** `POST /admin/v1/delivery/resume`. Do not resume before the key is fixed: repeated unrecognised keys can trip Core's lockout. |
+| `delivery_paused` | critical | Core answered 401 or 403 to `SaveCall` or `SaveCallFile` (or an operator paused). The paused department stops receiving Core calls and is excluded from routing. If the 401/403 came during a caller's own request, that caller was answered 503 too and the SOS was marked `failed` (never delivered, even after resume; `GET /admin/v1/submissions/<reference>` shows `failure_reason: not sent: ...`). SOS already answered 202 `queued` wait, and fail at 30 minutes unless delivery resumes first. Repeats every 15 minutes while paused. | Find out why Core refuses the key: expired, revoked, wrong environment, relay egress IP not in the key's allowlist, or the key lacks `calls.create` / `calls.update` (403). Fix the key (a new key means updating the department's key variable, e.g. `BAYELSA_CORE_API_KEY`, and redeploying). **Then** `POST /admin/v1/delivery/resume`. Do not resume before the key is fixed: repeated unrecognised keys can trip Core's lockout. |
 | `field_policy_unmeetable` | critical | Core's field policy requires `what3words`, `incidentId` or `destinationPoi`. The intake is unavailable. | Change the field policy in Resgrid. The next hourly check clears it. |
 | `core_reference_mismatch` | critical | The configured call type name or priority id was not found in Core. The intake is unavailable. | Fix `callTypeName` / `priorityId` in the department's definition (`departments.json`) or the data in Resgrid. |
 | `intake_breaker_tripped` | critical | More than 30 SOS in 10 minutes (defaults): the whole intake refuses with 503. | Check for a flood or a hoax campaign; see the blocks API. It clears as the window passes. |

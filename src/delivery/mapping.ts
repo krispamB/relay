@@ -29,6 +29,8 @@ export type MappingSubmission = Pick<
   | 'lat'
   | 'lon'
   | 'accuracy_m'
+  | 'routed_how'
+  | 'routed_outside_m'
   | 'location_captured_at'
   | 'location_source'
   | 'address'
@@ -81,6 +83,12 @@ export function buildNote(sub: MappingSubmission): string {
       parts.push(`captured ${ageS} s before submission`);
     }
     lines.push(parts.join('  '));
+  }
+
+  if (sub.routed_how === 'margin' && sub.routed_outside_m !== null && sub.accuracy_m !== null) {
+    lines.push(
+      `Fix ${Math.round(sub.routed_outside_m)} m outside coverage edge, accuracy ±${Math.round(sub.accuracy_m)} m`,
+    );
   }
 
   const address = text(sub.address);

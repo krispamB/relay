@@ -18,8 +18,12 @@ export async function safely<T>(ctx: AppContext, fn: () => Promise<CoreResult<T>
 }
 
 /** PRD §8.4: pause, and raise the critical alert only if this call is the one that paused. */
-export async function pauseForAuth(ctx: AppContext, reason: string): Promise<void> {
-  const flipped = await pauseDelivery(ctx.db, soleDepartment(ctx).id, ctx.clock.now(), reason);
+export async function pauseForAuth(
+  ctx: AppContext,
+  reason: string,
+  departmentId = soleDepartment(ctx).id,
+): Promise<void> {
+  const flipped = await pauseDelivery(ctx.db, departmentId, ctx.clock.now(), reason);
   ctx.log.error({ reason, flipped }, 'Core refused the API key; delivery paused');
   if (flipped) {
     ctx.metrics.set(METRICS.paused, 1);

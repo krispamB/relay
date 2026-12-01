@@ -9,7 +9,13 @@
 import { NoopAlerter } from '../src/alerts.js';
 import { buildPublicApp } from '../src/app.js';
 import { systemClock } from '../src/clock.js';
-import { type Config, DEFAULT_LIMITS, DEFAULT_SOS_NATURE_TEXT } from '../src/config.js';
+import {
+  type Config,
+  DEFAULT_FALLBACK_EMERGENCY_PHONE,
+  DEFAULT_LIMITS,
+  DEFAULT_MAX_MARGIN_M,
+  DEFAULT_SOS_NATURE_TEXT,
+} from '../src/config.js';
 import type { AppContext } from '../src/context.js';
 import { createDb } from '../src/db/index.js';
 import { DepartmentRegistry } from '../src/departments/registry.js';
@@ -30,6 +36,8 @@ function standInConfig(): Config {
     logLevel: 'silent',
     clientIpHeader: undefined,
     departmentsFile: 'unused',
+    maxMarginM: DEFAULT_MAX_MARGIN_M,
+    fallbackEmergencyPhone: DEFAULT_FALLBACK_EMERGENCY_PHONE,
     intakesFile: undefined,
     intakesJson: '[]',
     phoneHashSecret: 'unused',

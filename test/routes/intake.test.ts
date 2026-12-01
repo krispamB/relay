@@ -41,7 +41,7 @@ describe('GET /v1/intake/:intakeCode', () => {
       requireVerifiedPhone: false,
       available: true,
       demo: false,
-      required: { location: false, address: false, name: false },
+      required: { location: true, address: false, name: false },
     });
   });
 
@@ -116,7 +116,7 @@ describe('GET /v1/intake/:intakeCode', () => {
   });
 
   describe('required', () => {
-    it('location follows the department state; address and name stay false', async () => {
+    it('requires a location for real SOS regardless of Core field policy', async () => {
       const { ctx, get } = await setup();
       await setTestDepartmentState(ctx.db, {
         required_location: true,
@@ -134,7 +134,7 @@ describe('GET /v1/intake/:intakeCode', () => {
         name: false,
       });
       await setTestDepartmentState(ctx.db, { required_location: false });
-      expect((await get(TEST_INTAKE_CODE)).json().required.location).toBe(false);
+      expect((await get(TEST_INTAKE_CODE)).json().required.location).toBe(true);
     });
   });
 });

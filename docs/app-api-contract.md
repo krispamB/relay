@@ -14,9 +14,9 @@ Full design context: [`docs/live-sos-plan.md`](live-sos-plan.md).
 
 1. **Sign up or sign in** (`POST /v1/auth/signup` or `POST /v1/auth/signin`) — store the session;
    use the **access token** on every SOS and live call. Details: [`docs/auth-contract.md`](auth-contract.md).
-2. **`GET /v1/intake/:intakeCode`** — cache department config and `emergencyPhone`.
+2. **For demo and legacy clients**, use `GET /v1/intake/:intakeCode` to look up the intake by code.
 3. **One tap:** **`POST /v1/sos`** with `Authorization: Bearer <accessToken>`, body
-   `{ "intakeCode", "location?" | "address?" }`. Start recording at the same moment.
+   `{ "location", "address?" }` for a real SOS. Start recording at the same moment.
 4. **Keep the receipt** (`receiptId`, `reference`, `status`) — there is **no** `statusToken`.
 5. **Open `GET /v1/live`** (WebSocket): authenticate, **`subscribe`** with `receiptId`, send
    **`location`** and **`ping`** every 25 s; apply each `{type:"state"}` snapshot (§6.3).
@@ -63,7 +63,7 @@ Three companion files:
   what happened.
 - **A location older than 10 minutes is refused.** Retries from the outbox must refresh it
   ([§6.3](#63-location-on-retry)).
-- **Every error state shows the emergency phone number** from the intake.
+- **A 422 `out_of_coverage` response supplies `fallbackPhone`** for the call button.
 - **On the live socket, ignore snapshots with an older `version`.** Replace local state with each
   newer snapshot.
 
@@ -100,6 +100,7 @@ Every HTTP response that is not 2xx has this shape:
 | `error.retryAfterSeconds` | Present on every 429 and 503. An integer of at least 1. The same value is in the `Retry-After` header. |
 
 The 409 from `POST /v1/sos` adds the open SOS's receipt fields next to `error` (see [409](#409-an-sos-from-this-user-is-already-open)).
+The 422 coverage refusal adds `fallbackPhone` next to `error` (see [422](#422-out-of-coverage)).
 
 A 403 never says why, by design. Error bodies never contain personal data.
 
@@ -117,9 +118,10 @@ Error codes on the SOS HTTP routes:
 | 409 | `sos_already_open` | SOS: this user already has an open SOS. |
 | 409 | `recording_limit` | Recording: cap reached (`RECORDINGS_PER_SOS`, default 1). |
 | 409 | `sos_closed` | Recording: SOS is `closed` or `failed`. |
-| 410 | `intake_disabled` | The intake exists but is switched off. |
+| 410 | `intake_disabled` | The configured intake is switched off. On SOS, this applies to demo only. |
 | 413 | `payload_too_large` | Body or recording too large. |
 | 415 | `invalid_request` | Unsupported `Content-Type` on JSON routes. |
+| 422 | `out_of_coverage` | SOS: no active department covers the fix or is within the allowed margin. |
 | 422 | `idempotency_key_reused` | Recording: same `Idempotency-Key`, different bytes. |
 | 429 | `rate_limited` | A rate limit ([§9](#9-rate-limits)). |
 | 500 | `internal_error` | A relay bug. Treat like a network failure where retry is allowed. |
@@ -132,12 +134,9 @@ Error codes on the SOS HTTP routes:
 
 ### 4.1 `GET /v1/intake/:intakeCode`
 
-The department's public configuration: its name, its emergency number, the list of emergency types
-("natures") for display only, and whether it can take an SOS right now. No authentication. The app
-does **not** send `nature` on `POST /v1/sos`; the relay sets a fixed nature text in Core.
-
-**When:** when the app comes to the foreground (at most once per 5 minutes), and after switching
-department. Cache the last good answer; ship a bundled copy for first launch.
+Returns the configured demo or legacy intake's display name, emergency number, emergency type labels,
+and availability. No authentication. For real SOS, the response describes the legacy intake.
+Coverage and availability for a specific fix are determined by `POST /v1/sos`.
 
 **Path parameter:** `intakeCode`, the department's code, exactly as configured (case-sensitive).
 Intake codes are 6 to 32 characters of `A-Z a-z 0-9 -`.
@@ -148,7 +147,7 @@ Intake codes are 6 to 32 characters of `A-Z a-z 0-9 -`.
 
 | HTTP | Body | What the app does |
 |---|---|---|
-| 200 | The intake (below) | Use it: show `emergencyPhone`. If `available` is `false`, the SOS button should still be shown, but a send will get 503; show the call button prominently. |
+| 200 | The intake (below) | Show the intake’s `emergencyPhone` where applicable. Use the real SOS response to handle coverage and availability for the caller’s fix. |
 | 404 | Error, `not_found` | Unknown code. Replace the SOS with "This service is not available. Call {emergencyPhone}". |
 | 410 | Error, `intake_disabled` | Intake switched off. Same as 404. |
 | 429 | Error, `rate_limited` | Keep the cached config; try again later. |
@@ -164,7 +163,7 @@ Intake codes are 6 to 32 characters of `A-Z a-z 0-9 -`.
 | `requireVerifiedPhone` | boolean | Always `false` in the pilot ([§11](#11-what-is-deliberately-not-available)). |
 | `available` | boolean | `false` while the relay cannot deliver an SOS for this intake. |
 | `demo` | boolean | `true` for the demo intake ([§10](#10-the-demo-intake)). |
-| `required.location` | boolean | `true` when every SOS must carry a usable location. |
+| `required.location` | boolean | `true` for real SOS and `false` for demo. |
 | `required.address` | boolean | Always `false`: the relay fills in a placeholder when needed. |
 | `required.name` | boolean | Always `false`: name comes from the account. |
 
@@ -172,8 +171,9 @@ Intake codes are 6 to 32 characters of `A-Z a-z 0-9 -`.
 
 ### 4.2 `POST /v1/sos`
 
-Sends an SOS in **one tap**. The relay saves it and tries to create a pending call for the department's
-dispatchers before answering. Callback name and phone are taken from the signed-in user's account.
+Sends an SOS in **one tap**. The relay chooses a department from the caller's location, saves the SOS,
+and tries to create a pending call for its dispatchers before answering. The SOS stays with that
+department for its lifetime. The relay takes the callback name and phone from the signed-in user's account.
 
 **When:** when the caller presses Send (and starts recording at the same time), and for each retry
 from the outbox ([§6](#6-the-idempotency-key-retries-and-the-outbox)).
@@ -190,14 +190,14 @@ from the outbox ([§6](#6-the-idempotency-key-retries-and-the-outbox)).
 
 | Field | Type | Rules |
 |---|---|---|
-| `intakeCode` | string, 1 to 64 characters | Required. The department's code. |
-| `location` | object | Optional. See below. |
+| `intakeCode` | string, 1 to 64 characters | Optional. Selects the configured demo intake. Legacy real intake codes are accepted and ignored. |
+| `location` | object | Required for real SOS. Optional for demo when an address is supplied. |
 | `location.lat` | number | Required in `location`. Degrees, -90 to 90. |
 | `location.lon` | number | Required in `location`. Degrees, -180 to 180. |
-| `location.accuracyM` | number | Optional. Horizontal accuracy in metres. A negative value is ignored. |
+| `location.accuracyM` | number | Optional. Horizontal accuracy in metres. A missing or negative value gives a zero routing margin. |
 | `location.capturedAt` | date-time string | Required in `location`. **The fix's own timestamp**, not the time of sending. At most 10 minutes old when it reaches the relay, and not more than 30 seconds in the future. |
 | `location.source` | `"gps"`, `"network"` or `"last_known"` | Required in `location`. |
-| `address` | string | Optional. Address or landmark, up to 500 characters. Required when there is no usable location. |
+| `address` | string | Optional dispatcher text, up to 500 characters. For demo only, an address can stand in for a missing or unusable location. |
 
 There is no `nature`, `phone`, `name` or `details` field. Any of them is an unknown field → 400.
 
@@ -205,26 +205,31 @@ There is no `nature`, `phone`, `name` or `details` field. Any of them is an unkn
 
 - **Text** (`address`) is cleaned: control characters removed, whitespace collapsed, trimmed. Over
   500 characters → 400 `address_too_long`.
-- **Location** is unusable when `lat`/`lon` are out of range, exactly `0,0`, `capturedAt` cannot be
-  parsed, it is more than 10 minutes old, or more than 30 seconds in the future. An unusable location
-  is **silently dropped when an `address` is present**, and is a **400 when there is no address**
-  (`location_invalid`).
-- No location and no address: 400 `address_required`.
-- If the intake says `required.location: true`, an SOS without a usable location is 400
-  `location_required`, even with an address.
+- **Real SOS** needs a usable fix. A missing fix returns 400 `location_required`, even with an address.
+  Out-of-range coordinates, `0,0`, or a fix outside the allowed time window return 400
+  `location_invalid`. A malformed location object fails request validation.
+- **Demo SOS** may supply an address by itself. An unusable fix is dropped if there is a usable
+  address. A demo request missing both fields returns 400 `address_required`.
+- A fix inside active coverage goes to that department. Otherwise, the relay chooses the nearest
+  active department within both the fix's accuracy and the department's allowed margin. If no
+  department qualifies, the relay returns 422 `out_of_coverage`.
+- An active department can still be unavailable if its Core configuration is unverified or unhealthy.
+  This returns 503 `unavailable`. A paused or inactive department is excluded from coverage.
 
 **Order of checks** (first failure wins)
 
 1. Access token valid → else **401**.
 2. User not blocked → else **403**.
 3. Headers and body valid → else **400**.
-4. Intake known → else **404**; enabled → else **410**.
-5. Same user and same `Idempotency-Key` seen before: **replay** (current state; body not compared).
-6. This user already has an open SOS → **409**.
-7. Phone number (from account) not blocked → else **403**.
-8. Rate limits → **429** or **503** `intake_busy`.
-9. Relay able to deliver → else **503** `unavailable`.
-10. Saved, then one delivery attempt → **201**, **202** or **503**.
+4. If the request selects demo, demo intake enabled → else **410**.
+5. Same user and same `Idempotency-Key` seen before → **replay** of the current state.
+6. This user already has an open SOS of the same kind → **409**.
+7. Location freshness and required location → else **400**.
+8. Phone number from the account allowed → else **403**.
+9. Real SOS routes to active coverage → else **422** `out_of_coverage`.
+10. SOS limits → **429** or **503** `intake_busy`.
+11. Routed department able to deliver → else **503** `unavailable`.
+12. Saved, then one delivery attempt → **201**, **202** or **503**.
 
 **Responses**
 
@@ -237,6 +242,7 @@ There is no `nature`, `phone`, `name` or `details` field. Any of them is an unkn
 | **400**–**410**, **413**, **429**, **503** | error | See tables above. | As documented. |
 | **401** | `unauthorized` | Token bad or expired. | Refresh session once ([`auth-contract.md`](auth-contract.md)), retry with same `Idempotency-Key`. |
 | **409** | `sos_already_open` + receipt | Another open SOS for this user. | Show the returned receipt's status. |
+| **422** | `out_of_coverage` + `fallbackPhone` | No eligible coverage for the fix. | Offer a call to `fallbackPhone`. Do not retry this SOS automatically. |
 | **500**, timeout, no network | – | Outcome unknown. | Outbox with same key ([§6](#6-the-idempotency-key-retries-and-the-outbox)). |
 
 **Success, replay and 409 body (the receipt)**
@@ -255,6 +261,21 @@ There is **no** `statusToken`. Status and live updates use the access token only
 A user may have one open SOS at a time (`queued`, `received` or `dispatched`), counted separately
 for real and demo intakes. The 409 carries that receipt next to the error.
 
+##### 422: out of coverage
+
+The relay saves no submission and the refusal does not count toward SOS limits. Use the supplied
+`fallbackPhone` for the call button. Its default is `112`.
+
+```json
+{
+  "error": {
+    "code": "out_of_coverage",
+    "message": "This location is outside SOS coverage."
+  },
+  "fallbackPhone": "112"
+}
+```
+
 **Example: one tap**
 
 ```http
@@ -263,7 +284,7 @@ Content-Type: application/json
 Authorization: Bearer <accessToken>
 Idempotency-Key: 90c85a55-64d7-4d66-818c-da8939ab253b
 
-{"intakeCode":"LAGOS-FIRE","location":{"lat":6.524417,"lon":3.379206,"accuracyM":12,"capturedAt":"2026-11-17T11:59:52.000Z","source":"gps"}}
+{"location":{"lat":6.524417,"lon":3.379206,"accuracyM":12,"capturedAt":"2026-11-17T11:59:52.000Z","source":"gps"}}
 ```
 
 ```http
@@ -495,7 +516,7 @@ SOS. The relay matches **user + key** for replays and never compares bodies.
 |---|---|
 | Timeout, no network, pin failure, 500 | Yes: outbox, same key. |
 | 401 | Once, after refreshing the session, same key. |
-| 400, 403, 404, 409, 410, 413, 429, 503 | No. |
+| 400, 403, 404, 409, 410, 413, 422, 429, 503 | No. |
 | 201, 202 | No. Watch live status. |
 
 Outbox: same schedule as before (5 s, 15 s, 30 s, then every 30 s, up to **30 minutes** in the
@@ -503,8 +524,8 @@ foreground).
 
 ### 6.3 Location on retry
 
-Rebuild `location` or omit it (with `address`) before each attempt so the fix is not older than
-10 minutes. No attestation on retries.
+Refresh `location` before retrying a real SOS if the fix is more than 10 minutes old. Use the same
+key so any accepted SOS keeps its original receipt and department. Demo can retry with an address.
 
 ---
 
@@ -545,16 +566,17 @@ Defaults (deployment may change). `retryAfterSeconds` says how long to wait.
 | Live sockets | 5 per user per relay instance | close 4029 |
 | Socket locations stored | 1 per 5 s per SOS | extras ignored |
 
-Auth limits are in [`auth-contract.md`](auth-contract.md). Accepted SOS count toward limits;
-refusals and replays do not. Demo counters are separate.
+The per-user, phone, network-address and whole-intake SOS limits count accepted submissions.
+The HTTP request gate applies before the SOS checks and refunds requests that return
+`out_of_coverage`. Demo SOS counters are separate. See [Auth limits](auth-contract.md).
 
 ---
 
 ## 10. The demo intake
 
-Same as production except the SOS **never reaches real dispatchers**: `201 received`, then
-`dispatched` after 30 s and `closed` after 90 s (defaults). Demo and real open-SOS rules and limits
-are separate.
+Pass the configured demo `intakeCode` to try the flow with a location or an address. The relay
+answers `201 received` and simulates `dispatched` after 30 s and `closed` after 90 s by default.
+Demo submissions stay in the relay and have their own open-SOS rule and limits.
 
 ---
 

@@ -45,22 +45,12 @@ export function createDepartmentRegistry(
   );
 }
 
-export class SingleDepartmentError extends Error {
-  constructor(count: number) {
-    super(`this version serves exactly one department; ${count} are defined`);
-    this.name = 'SingleDepartmentError';
-  }
-}
-
 /**
- * THE single-department assumption. Every caller of this function still behaves as if the relay
- * served one department: the real intake, delivery, the Core jobs, the admin pause / resume and
- * health. Later slices replace each caller with the department it really means: the submission's
- * department_id (#11), routing by location (#9), per-department jobs (#16), and
- * /admin/v1/departments/:id (#15). When no caller is left, delete this function.
+ * Transitional default for the legacy intake, admin endpoints, and Core pollers. These serve the
+ * first configured department until the per-department admin and polling work lands (#15, #16).
  */
 export function soleDepartment(ctx: { departments: DepartmentRegistry }): Department {
-  const all = ctx.departments.all;
-  if (all.length !== 1) throw new SingleDepartmentError(all.length);
-  return all[0]!;
+  const department = ctx.departments.all[0];
+  if (!department) throw new Error('no departments configured');
+  return department;
 }

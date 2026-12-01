@@ -29,6 +29,10 @@ export const errors = {
   forbidden: () => new ApiError(403, 'forbidden', 'This request is not allowed.'),
   notFound: () => new ApiError(404, 'not_found', 'Not found.'),
   gone: () => new ApiError(410, 'intake_disabled', 'This service is not available.'),
+  outOfCoverage: (fallbackPhone: string) =>
+    new ApiError(422, 'out_of_coverage', 'This location is outside SOS coverage.', undefined, {
+      fallbackPhone,
+    }),
   rateLimited: (retryAfterSeconds: number) =>
     new ApiError(429, 'rate_limited', 'Too many requests.', Math.max(1, Math.ceil(retryAfterSeconds))),
   unavailable: (retryAfterSeconds: number, code = 'unavailable') =>

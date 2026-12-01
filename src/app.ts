@@ -122,7 +122,9 @@ export class WindowLimiter {
   /** Gives back one hit counted in the current window (for a request that turned out not to count). */
   refund(key: string, nowMs: number): void {
     const entry = this.hits.get(key);
-    if (entry && nowMs - entry.windowStart < this.windowMs && entry.count > 0) entry.count -= 1;
+    if (entry && nowMs >= entry.windowStart && nowMs - entry.windowStart < this.windowMs && entry.count > 0) {
+      entry.count -= 1;
+    }
   }
   private sweep(nowMs: number): void {
     for (const [k, v] of this.hits) if (nowMs - v.windowStart >= this.windowMs) this.hits.delete(k);
@@ -161,13 +163,22 @@ export async function buildPublicApp(ctx: AppContext, options: PublicAppOptions 
   });
 
   const ipLimiter = new WindowLimiter(ctx.config.limits.requestsPerIpPerMinute, MINUTE);
+  const sosRequestHits = new WeakMap<FastifyRequest, { ip: string; at: number }>();
   app.addHook('onRequest', async (req) => {
     if (req.url === '/healthz') return;
-    const retry = ipLimiter.hit(clientIp(req, ctx.config.clientIpHeader), ctx.clock.now().getTime());
+    const ip = clientIp(req, ctx.config.clientIpHeader);
+    const at = ctx.clock.now().getTime();
+    const retry = ipLimiter.hit(ip, at);
     if (retry > 0) {
       ctx.metrics.inc(METRICS.rateLimited, { rule: 'requests_per_ip' });
       throw errors.rateLimited(retry);
     }
+    if (req.method === 'POST' && req.routeOptions.url === '/v1/sos') sosRequestHits.set(req, { ip, at });
+  });
+  app.addHook('onResponse', async (req, reply) => {
+    // Keep the request gate ahead of database work. Coverage refusals leave no hit in the quota.
+    const hit = sosRequestHits.get(req);
+    if (hit && reply.statusCode === 422) ipLimiter.refund(hit.ip, hit.at);
   });
 
   app.get('/healthz', { schema: { hide: true } }, async (_req, reply) => {

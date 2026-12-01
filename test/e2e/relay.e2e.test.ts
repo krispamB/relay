@@ -263,12 +263,12 @@ describe('Core refuses the API key (401)', () => {
     expect(replay.body.status).toBe('failed');
     expect((await getStatus(replay.body.receiptId, tokenA)).body.status).toBe('failed');
 
-    // The refused SOS does not hold the user's one open SOS: a new one is refused for the pause,
-    // not with a 409 pointing at it. A second user is refused too, and the intake says so.
+    // The paused department is excluded from coverage for both callers' new SOS.
     const againA = await postSos(appOf(), { token: tokenA, body: sosBody(ctxOf()) });
-    expect(againA.status).toBe(503);
+    expect(againA.status).toBe(422);
+    expect(againA.body).toMatchObject({ error: { code: 'out_of_coverage' }, fallbackPhone: '112' });
     const second = await postSos(appOf(), { token: tokenB, body: sosBody(ctxOf()) });
-    expect(second.status).toBe(503);
+    expect(second.status).toBe(422);
     expect((await getIntake()).body.available).toBe(false);
 
     // The worker makes no Core call while paused.

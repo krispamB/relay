@@ -51,12 +51,9 @@ export async function intakeRoutes(app: PublicApp, ctx: AppContext): Promise<voi
       if (!intake.enabled) throw errors.gone();
 
       let available = true;
-      let required = { location: false, address: false, name: false };
       if (!intake.demo) {
         const state = await getDepartmentState(ctx.db, soleDepartment(ctx).id);
         available = unavailableReason(state, ctx.clock.now()) === undefined;
-        // PRD §13.3: the relay fills placeholders for address and name itself.
-        required = { location: state.required_location, address: false, name: false };
       }
       return {
         intakeCode: intake.code,
@@ -66,7 +63,7 @@ export async function intakeRoutes(app: PublicApp, ctx: AppContext): Promise<voi
         requireVerifiedPhone: false,
         available,
         demo: intake.demo,
-        required,
+        required: { location: !intake.demo, address: false, name: false },
       };
     },
   );

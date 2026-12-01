@@ -39,6 +39,7 @@ export function createPromMetrics(): PromMetrics {
   counter(METRICS.submissions, ['outcome']);
   counter(METRICS.coreCalls, ['endpoint', 'result']);
   counter(METRICS.rateLimited, ['rule']);
+  counter(METRICS.outOfCoverage, ['grid3_state']);
   histogram(METRICS.coreLatency, ['endpoint']);
   histogram(METRICS.sosLatency, []);
   gauge(METRICS.queueDepth, []);

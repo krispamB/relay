@@ -31,6 +31,9 @@ export interface SubmissionsTable {
   intake_code: string;
   /** The department that handles the SOS, for life. Null for a demo SOS (migration 009). */
   department_id: string | null;
+  routed_how: 'inside' | 'margin' | null;
+  routed_outside_m: number | null;
+  routing_version: string | null;
   is_demo: ColumnType<boolean, boolean | undefined, boolean>;
   reference: string;
   status: SubmissionStatus;

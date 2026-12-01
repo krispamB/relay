@@ -14,7 +14,7 @@ export interface AppContext {
   clock: Clock;
   log: Logger;
   intakes: Intakes;
-  /** The departments, each with its definition and Core client. See soleDepartment for now. */
+  /** The departments, each with its definition and Core client. */
   departments: DepartmentRegistry;
   alerts: Alerter;
   metrics: Metrics;

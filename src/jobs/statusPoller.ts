@@ -287,6 +287,7 @@ async function pollReceived(ctx: AppContext, pass: PassState): Promise<void> {
       .select('id')
       .where('status', '=', 'received')
       .where('is_demo', '=', false)
+      .where('department_id', '=', soleDepartment(ctx).id)
       .where('next_poll_at', '<=', now)
       .where('accepted_at', '>', windowStart)
       .limit(1)
@@ -299,6 +300,7 @@ async function pollReceived(ctx: AppContext, pass: PassState): Promise<void> {
       .select(ROW_COLUMNS)
       .where('status', '=', 'received')
       .where('is_demo', '=', false)
+      .where('department_id', '=', soleDepartment(ctx).id)
       .where('next_poll_at', '<=', addMs(now, RECEIVED_INTERVAL_MS))
       .where('accepted_at', '>', windowStart)
       .orderBy('next_poll_at')
@@ -374,6 +376,7 @@ async function pollDispatchedAndClosed(ctx: AppContext, pass: PassState): Promis
       .select(ROW_COLUMNS)
       .where('status', 'in', ['dispatched', 'closed'])
       .where('is_demo', '=', false)
+      .where('department_id', '=', soleDepartment(ctx).id)
       .where('next_poll_at', '<=', now)
       .where('accepted_at', '>', new Date(now.getTime() - STATUS_WINDOW_MS))
       // Belt and braces: nothing schedules a read this early, but the floor must hold regardless.
