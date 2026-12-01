@@ -42,7 +42,12 @@ export function createRoutingConfig(
   };
 }
 
-/** Selects an active owner in one PostGIS snapshot. Shared edges and distance ties use department ID. */
+/**
+ * Selects the owner in one PostGIS snapshot. Shared edges and distance ties use department ID.
+ * A paused department still owns its area (sos-relay-PRD.md §8.4, §18.6): its callers are answered
+ * 503 by the availability check, never handed to a neighbour or told they are out of coverage.
+ * Only an inactive department covers nothing.
+ */
 export async function routeFix(db: Db, fix: Fix, config: RoutingConfig): Promise<RoutedFix | UncoveredFix> {
   const accuracyM = Math.max(0, fix.accuracyM ?? 0);
   const searchRadiusM = Math.min(accuracyM, config.largestMarginM);
@@ -63,7 +68,7 @@ export async function routeFix(db: Db, fix: Fix, config: RoutingConfig): Promise
       JOIN department_state s USING (department_id)
       JOIN margins m USING (department_id)
       CROSS JOIN fix
-      WHERE s.lifecycle = 'active' AND ST_Covers(g.geom, fix.point)
+      WHERE s.lifecycle IN ('active', 'paused') AND ST_Covers(g.geom, fix.point)
       ORDER BY g.department_id COLLATE "C"
       LIMIT 1
     ),
@@ -73,7 +78,7 @@ export async function routeFix(db: Db, fix: Fix, config: RoutingConfig): Promise
       JOIN department_state s USING (department_id)
       JOIN margins m USING (department_id)
       CROSS JOIN fix
-      WHERE s.lifecycle = 'active' AND NOT EXISTS (SELECT 1 FROM inside)
+      WHERE s.lifecycle IN ('active', 'paused') AND NOT EXISTS (SELECT 1 FROM inside)
         AND ${searchRadiusM}::double precision > 0 AND m.margin_m > 0
         AND ST_DWithin(g.geom::geography, fix.point::geography, ${searchRadiusM})
         AND ST_DWithin(g.geom::geography, fix.point::geography, LEAST(${accuracyM}::double precision, m.margin_m))

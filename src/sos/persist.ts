@@ -75,8 +75,8 @@ export type PersistOutcome =
   | { kind: 'created'; row: Submission }
   | { kind: 'replay'; row: Submission }
   | { kind: 'open'; row: Submission }
-  | { kind: 'limited'; hit: LimitHit }
-  | { kind: 'unavailable'; reason: UnavailableReason }
+  | { kind: 'limited'; hit: LimitHit; departmentId: string | null }
+  | { kind: 'unavailable'; reason: UnavailableReason; departmentId: string }
   | UncoveredFix;
 
 export async function persistSubmission(ctx: AppContext, input: PersistInput): Promise<PersistOutcome> {
@@ -134,6 +134,8 @@ async function persistOnce(ctx: AppContext, input: PersistInput): Promise<Persis
     }
 
     const now = ctx.clock.now();
+    // The department that handles a real SOS for life (PRD §18.4).
+    const departmentId = routed?.departmentId ?? null;
 
     // Step 9.
     const hit = await checkSosLimits(
@@ -143,20 +145,18 @@ async function persistOnce(ctx: AppContext, input: PersistInput): Promise<Persis
         phoneHash: input.phoneHash,
         ip: input.ip,
         intakeCode: intake.code,
+        departmentId,
         demo: intake.demo,
       },
       ctx.config.limits,
       now,
     );
-    if (hit) return { kind: 'limited', hit };
-
-    // The department that handles a real SOS for life (PRD §18.4).
-    const departmentId = routed?.departmentId ?? null;
+    if (hit) return { kind: 'limited', hit, departmentId };
 
     // Step 10. The demo intake is not affected by availability (PRD §6.3, §6.4).
     if (departmentId !== null) {
       const reason = unavailableReason(await getDepartmentState(trx, departmentId), now);
-      if (reason) return { kind: 'unavailable', reason };
+      if (reason) return { kind: 'unavailable', reason, departmentId };
     }
 
     // Step 11: committed as queued before any Core call (PRD §8.1).

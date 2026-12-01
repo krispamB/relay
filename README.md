@@ -111,7 +111,8 @@ Stop with `docker compose down` (add `-v` to drop the database).
 
 ## Location routing
 
-The relay matches real fixes to active department coverage in PostGIS. Within coverage, it uses
+The relay matches real fixes to the coverage of active and paused departments in PostGIS (a
+paused department keeps its area, so its callers get 503; inactive ones cover nothing). Within coverage, it uses
 `ST_Covers`, including the boundary. Outside coverage, it picks the nearest eligible department
 using geography distances in metres, capped by location accuracy and the department's margin.
 Shared boundaries and exact distance ties use the department ID in ascending order.
@@ -121,10 +122,15 @@ margin, and the outside distance in metres for a margin match. `routing_version`
 of the parsed department definitions sorted by ID, including their resolved GeoJSON, and
 `MAX_MARGIN_M`. Existing and demo submissions have null routing metadata.
 
-Delivery and recording attachments use the stored department. The legacy intake and admin
-endpoints, startup policy checks, and status and unit polling still serve the first definition in
-the file. The shared worker, per-department administration, and pollers are tracked in issues
-#11, #15, and #16 respectively.
+Delivery and recording attachments use the stored department. The delivery worker runs one lane
+per department: one Core call at a time per department, and at most `CORE_HOST_MAX_IN_FLIGHT`
+calls in flight per Core host across the departments sharing it. Both caps are advisory locks
+taken in the transaction that claims the submission, so they hold across relay instances. A slow
+or failing Core holds up only its own department. A 401/403 pauses only that department, pause and
+resume are per department (`/admin/v1/departments/:id/pause`, `/resume`), and the burst breaker
+counts per department. The legacy intake endpoint, `GET /admin/v1/health`, startup policy checks,
+and status and unit polling still serve the first definition in the file; per-department
+administration and pollers are tracked in issues #15 and #16.
 
 ## Local development (no Docker for the app)
 
@@ -161,6 +167,7 @@ TEST_DATABASE_URL=postgres://user:pass@localhost:5432/relay_test npm test
 | `DEPARTMENTS_FILE` | The department definitions (default `departments.json`, in the image). See [Departments](#departments). |
 | One API key variable per department | Named by the definition's `apiKeyEnv` (for Bayelsa, `BAYELSA_CORE_API_KEY`). Must start with `rgk_`, 40 to 100 characters. The relay refuses to start without it. The old `RESGRID_*` variables are gone; if any is still set the relay logs a warning and ignores it. |
 | `MAX_MARGIN_M` | Default 2000 m, also capped by location accuracy. The definition's `maxMarginM` overrides it for that department. A value of 0 disables the margin. |
+| `CORE_HOST_MAX_IN_FLIGHT` | Default 4. Delivery calls in flight at once per Core host (base URL origin), across the departments sharing it. Each department makes one call at a time regardless. |
 | `FALLBACK_EMERGENCY_PHONE` | Default `112`. Returned as `fallbackPhone` on a 422 `out_of_coverage`. |
 | `INTAKES_JSON` or `INTAKES_FILE` | The intakes (see `intakes.example.json`). `INTAKES_JSON` wins when both are set. |
 | `PHONE_HASH_SECRET`, `ADMIN_TOKEN` | At least 32 bytes each (`openssl rand -hex 32`). Changing the first orphans existing phone strikes and blocks. |
@@ -265,11 +272,13 @@ H="authorization: Bearer dev-only-admin-token-not-for-production-000000001"
 # Health: paused or not and why, availability, last check, key expiry, queue depth and age.
 curl -s $A/admin/v1/health -H "$H" | jq
 
-# Pause delivery by hand (optional JSON body {"reason": "..."}).
-curl -s -X POST $A/admin/v1/delivery/pause -H "$H" -H 'content-type: application/json' -d '{"reason":"maintenance"}' | jq
+# Pause one department's delivery by hand (optional JSON body {"reason": "..."}). Other
+# departments keep delivering. An unknown department id is 404; an inactive one is 409.
+curl -s -X POST $A/admin/v1/departments/bayelsa/pause -H "$H" -H 'content-type: application/json' -d '{"reason":"maintenance"}' | jq
 
-# Resume: asks Core (GetNewCallFieldPolicy) whether the key works; stays paused if it does not.
-curl -s -X POST $A/admin/v1/delivery/resume -H "$H" | jq
+# Resume one department: asks that department's Core (GetNewCallFieldPolicy) whether its key
+# works; stays paused if it does not.
+curl -s -X POST $A/admin/v1/departments/bayelsa/resume -H "$H" | jq
 
 # One submission by its reference (no personal data).
 curl -s $A/admin/v1/submissions/SOS-7KQ2 -H "$H" | jq
@@ -289,7 +298,7 @@ curl -s -X POST $A/admin/v1/erasure -H "$H" -H 'content-type: application/json' 
 curl -s $A/metrics -H "$H"
 ```
 
-Resume returns 409 `core_auth_failed` if Core still refuses the key, and 503 `core_unreachable` if Core cannot be reached.
+Pause and resume answer `{department, lifecycle, paused, pausedReason, pausedAt}`. Resume returns 409 `core_auth_failed` if the department's Core still refuses its key, and 503 `core_unreachable` if that Core cannot be reached. The old global `POST /admin/v1/delivery/pause` and `/resume` are gone (404).
 
 ### Alerts
 
@@ -297,10 +306,10 @@ One outbound webhook (`ALERT_WEBHOOK_URL`); body `{severity, code, text, referen
 
 | Code | Severity | Meaning | What to do |
 |---|---|---|---|
-| `delivery_paused` | critical | Core answered 401 or 403 to `SaveCall` or `SaveCallFile` (or an operator paused). The paused department stops receiving Core calls and is excluded from routing. If the 401/403 came during a caller's own request, that caller was answered 503 too and the SOS was marked `failed` (never delivered, even after resume; `GET /admin/v1/submissions/<reference>` shows `failure_reason: not sent: ...`). SOS already answered 202 `queued` wait, and fail at 30 minutes unless delivery resumes first. Repeats every 15 minutes while paused. | Find out why Core refuses the key: expired, revoked, wrong environment, relay egress IP not in the key's allowlist, or the key lacks `calls.create` / `calls.update` (403). Fix the key (a new key means updating the department's key variable, e.g. `BAYELSA_CORE_API_KEY`, and redeploying). **Then** `POST /admin/v1/delivery/resume`. Do not resume before the key is fixed: repeated unrecognised keys can trip Core's lockout. |
+| `delivery_paused` | critical | Core answered 401 or 403 to `SaveCall` or `SaveCallFile` (or an operator paused). Only that department pauses, and the alert names it: it receives no Core calls, and its callers get 503 (it keeps its area; nobody is routed to a neighbour). Other departments keep delivering. If the 401/403 came during a caller's own request, that caller was answered 503 too and the SOS was marked `failed` (never delivered, even after resume; `GET /admin/v1/submissions/<reference>` shows `failure_reason: not sent: ...`). SOS already answered 202 `queued` wait, and fail at 30 minutes unless delivery resumes first. Repeats every 15 minutes while paused. | Find out why Core refuses the key: expired, revoked, wrong environment, relay egress IP not in the key's allowlist, or the key lacks `calls.create` / `calls.update` (403). Fix the key (a new key means updating the department's key variable, e.g. `BAYELSA_CORE_API_KEY`, and redeploying). **Then** `POST /admin/v1/departments/<id>/resume`. Do not resume before the key is fixed: repeated unrecognised keys can trip Core's lockout. |
 | `field_policy_unmeetable` | critical | Core's field policy requires `what3words`, `incidentId` or `destinationPoi`. The intake is unavailable. | Change the field policy in Resgrid. The next hourly check clears it. |
 | `core_reference_mismatch` | critical | The configured call type name or priority id was not found in Core. The intake is unavailable. | Fix `callTypeName` / `priorityId` in the department's definition (`departments.json`) or the data in Resgrid. |
-| `intake_breaker_tripped` | critical | More than 30 SOS in 10 minutes (defaults): the whole intake refuses with 503. | Check for a flood or a hoax campaign; see the blocks API. It clears as the window passes. |
+| `intake_breaker_tripped` | critical | More than 30 SOS in 10 minutes (defaults) for one department: that department refuses new SOS with 503; other departments are not affected. The alert names the department. | Check for a flood or a hoax campaign; see the blocks API. It clears as the window passes. |
 | `submission_failed` | high | A submission ended `failed`, for example it was not delivered within 30 minutes. The caller was told, and should have phoned. | Look it up with `GET /admin/v1/submissions/<reference>`; find why Core was unreachable. |
 | `core_rejected_call` | high | Core rejected a `SaveCall` with a 4xx; it is not retried. A message like `Required call fields are missing: ...` is a field-policy problem. | Fix the Core configuration or the relay mapping; this is a configuration problem or a relay bug. |
 | `recording_rejected` | high | Core rejected `SaveCallFile` for a recording; the audio was dropped. | Check the call is still active, the key has `calls.update`, and Core's file limits. |
@@ -313,9 +322,9 @@ One outbound webhook (`ALERT_WEBHOOK_URL`); body `{severity, code, text, referen
 
 ### Metrics
 
-`GET /metrics` on the admin port (Prometheus text format), behind the admin token. Counters: submissions by outcome, Core calls by endpoint and result, rate-limit refusals by rule, `auth_signups_total` (created, replay), `auth_signins_total` (success, invalid_credentials, rate_limited), `auth_refreshes_total` (rotated, grace, reuse_detected, revoked, invalid, rate_limited), `auth_signouts_total` (revoked, noop), `recordings_uploaded_total` (accepted, replay, recording_limit, sos_closed, key_reused), `recordings_attached_total`, and `recordings_dropped_total` by reason (`call_closed`, `sos_closed`, `sos_failed`, `attempts_exhausted`, `core_rejected`, `window_ended`, `no_bytes`). Histograms: Core latency and `POST /v1/sos` latency. Gauges: `sos_queue_depth`, `sos_oldest_queued_age_seconds`, `sos_delivery_paused`. Metrics and logs carry no phone number, name, coordinate, recording bytes or free text.
+`GET /metrics` on the admin port (Prometheus text format), behind the admin token. Counters: submissions by outcome, Core calls by endpoint and result, rate-limit refusals by rule, `auth_signups_total` (created, replay), `auth_signins_total` (success, invalid_credentials, rate_limited), `auth_refreshes_total` (rotated, grace, reuse_detected, revoked, invalid, rate_limited), `auth_signouts_total` (revoked, noop), `recordings_uploaded_total` (accepted, replay, recording_limit, sos_closed, key_reused), `recordings_attached_total`, and `recordings_dropped_total` by reason (`call_closed`, `sos_closed`, `sos_failed`, `attempts_exhausted`, `core_rejected`, `window_ended`, `no_bytes`). Histograms: Core latency and `POST /v1/sos` latency. Gauges: `sos_queue_depth`, `sos_oldest_queued_age_seconds`, `sos_delivery_paused` (1 while any department is paused). Metrics and logs carry no phone number, name, coordinate, recording bytes or free text.
 
-The attach worker (`recordings` job) sends each stored recording to Core with `SaveCallFile` once the call exists; a Core 401/403 on attach pauses delivery like `SaveCall` does.
+The attach worker (`recordings` job) sends each stored recording to Core with `SaveCallFile` once the call exists; a Core 401/403 on attach pauses that department's delivery like `SaveCall` does.
 
 ## Before go-live
 

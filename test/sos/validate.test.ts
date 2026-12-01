@@ -145,7 +145,7 @@ describe('budget and limits (unit)', () => {
 
   it('checks per-caller limits before the breaker', () => {
     const rules = sosRules(
-      { userId: 'u', phoneHash: 'p', ip: 'i', intakeCode: 'c', demo: false },
+      { userId: 'u', phoneHash: 'p', ip: 'i', intakeCode: 'c', departmentId: 'd', demo: false },
       DEFAULT_LIMITS,
     );
     expect(rules.map((r) => [r.rule, r.max, r.windowMs])).toEqual([
@@ -154,6 +154,13 @@ describe('budget and limits (unit)', () => {
       ['sos_per_ip', 10, 3_600_000],
       ['intake_breaker', 30, 600_000],
     ]);
+    // The breaker counts per department for a real SOS (PRD §18.7), per intake for a demo one.
+    expect(rules[3]).toMatchObject({ column: 'department_id', value: 'd' });
+    const demo = sosRules(
+      { userId: 'u', phoneHash: 'p', ip: 'i', intakeCode: 'c', departmentId: null, demo: true },
+      DEFAULT_LIMITS,
+    );
+    expect(demo[3]).toMatchObject({ column: 'intake_code', value: 'c' });
   });
 
   it('formats submittedAt to the second', () => {

@@ -14,6 +14,7 @@ import { safeError } from '../errors.js';
 import { bumpLiveVersion } from '../live/version.js';
 import { METRICS } from '../metrics.js';
 import { nextAttemptAt } from './backoff.js';
+import { coreHostKey, tryTakeDeliverySlot } from './caps.js';
 import { buildSaveCallInput } from './mapping.js';
 
 /** PRD §8.1 step 5: a queued submission fails this long after acceptance. */
@@ -24,8 +25,10 @@ export const FIRST_POLL_DELAY_MS = 15 * SECOND;
 /**
  * `not_sent` is for the inline attempt only (AttemptOptions.inline): the submission could not move
  * because delivery is paused, and has been marked failed so that the 503 the caller gets stays true.
+ * `busy` is for the worker only (AttemptOptions.capped): the department or its Core host had no
+ * free slot, so nothing was sent and the row is untouched.
  */
-export type DeliveryOutcome = 'received' | 'failed' | 'queued' | 'skipped' | 'not_sent';
+export type DeliveryOutcome = 'received' | 'failed' | 'queued' | 'skipped' | 'not_sent' | 'busy';
 
 /** Event causes for a submission that was saved but answered 503 (PRD §8.1). */
 export const NOT_SENT_CAUSES = {
@@ -49,6 +52,13 @@ export interface AttemptOptions {
    * instance just retried is not attempted again before its backoff.
    */
   dueOnly?: boolean;
+  /**
+   * Worker use: obey the delivery caps (PRD §18.6, caps.ts). The attempt sends only if it gets its
+   * department's lock and a slot of its Core host; otherwise the outcome is `busy`. Without this
+   * flag (the inline attempt) the caps are taken when free, so the worker yields to the caller's
+   * own request, but the caller's request is never held back by them.
+   */
+  capped?: boolean;
 }
 
 /**
@@ -176,6 +186,7 @@ export async function reportExpired(ctx: AppContext, row: Submission): Promise<v
 /** What the transaction decided; side effects (alerts, pause, metrics) run after commit. */
 type Decision =
   | { kind: 'skipped' }
+  | { kind: 'busy' }
   | { kind: 'paused' }
   | { kind: 'not_sent_paused'; row: Submission }
   | { kind: 'expired'; row: Submission }
@@ -232,6 +243,15 @@ export async function attemptDelivery(
       await failNotSentInTrx(trx, row, claimedAt, NOT_SENT_CAUSES.paused, 'delivery is paused');
       return { kind: 'not_sent_paused', row };
     }
+
+    // PRD §18.6: one call at a time per department, a capped number per Core host.
+    const slot = await tryTakeDeliverySlot(
+      trx,
+      department.id,
+      coreHostKey(department.definition.coreBaseUrl),
+      ctx.config.coreHostMaxInFlight,
+    );
+    if (!slot && opts.capped) return { kind: 'busy' };
 
     // ContactName is the account's name (docs/live-sos-plan.md §3.2). The user row cannot be gone:
     // deleting a user deletes their submissions.
@@ -324,6 +344,8 @@ export async function attemptDelivery(
   switch (decision.kind) {
     case 'skipped':
       return 'skipped';
+    case 'busy':
+      return 'busy';
     case 'paused':
       return 'queued';
     case 'not_sent_paused':
@@ -381,15 +403,15 @@ async function afterCore(
         `Core returned ${result.httpStatus} on SaveCall`,
       );
       ctx.log.error(
-        { ...ids, httpStatus: result.httpStatus, flipped },
-        'Core refused the API key; delivery paused',
+        { ...ids, department: row.department_id, httpStatus: result.httpStatus, flipped },
+        'Core refused the API key; delivery to the department paused',
       );
       if (flipped) {
         ctx.metrics.set(METRICS.paused, 1);
         await ctx.alerts.raise({
           severity: 'critical',
           code: ALERT_CODES.deliveryPaused,
-          message: `SOS delivery paused: Core returned ${result.httpStatus} on SaveCall`,
+          message: `SOS delivery to department ${row.department_id} paused: Core returned ${result.httpStatus} on SaveCall`,
         });
       }
       if (!inline) return 'queued';

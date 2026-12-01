@@ -423,8 +423,8 @@ Served on `ADMIN_PORT`, which is not exposed publicly. `Authorization: Bearer <A
 | Method and path | Purpose |
 |---|---|
 | `GET /admin/v1/health` | Paused or not and why, availability, last policy check, key expiry, queue depth, oldest queued age |
-| `POST /admin/v1/delivery/pause` | Pause by hand |
-| `POST /admin/v1/delivery/resume` | Check the key, then resume |
+| `POST /admin/v1/departments/:id/pause` | Pause one department by hand (§18.6) |
+| `POST /admin/v1/departments/:id/resume` | Check that department's key, then resume it |
 | `GET /admin/v1/submissions/:reference` | Status, timestamps, attempts, Core call id. No personal data. |
 | `GET /admin/v1/blocks` | List live blocks |
 | `POST /admin/v1/blocks` | Block a device id or phone number |

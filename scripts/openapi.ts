@@ -37,6 +37,7 @@ function standInConfig(): Config {
     clientIpHeader: undefined,
     departmentsFile: 'unused',
     maxMarginM: DEFAULT_MAX_MARGIN_M,
+    coreHostMaxInFlight: 4,
     fallbackEmergencyPhone: DEFAULT_FALLBACK_EMERGENCY_PHONE,
     intakesFile: undefined,
     intakesJson: '[]',

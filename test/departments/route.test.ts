@@ -90,17 +90,12 @@ it('caps margins by accuracy and configuration and requires a positive margin ou
   });
 });
 
-it('ignores inactive and paused departments for both inside and margin routing', async () => {
+it('ignores inactive departments for both inside and margin routing', async () => {
   await sync();
   await testDb()
     .updateTable('department_state')
     .set({ lifecycle: 'inactive' })
-    .where('department_id', '=', 'east')
-    .execute();
-  await testDb()
-    .updateTable('department_state')
-    .set({ lifecycle: 'paused' })
-    .where('department_id', '=', 'west')
+    .where('department_id', 'in', ['west', 'east'])
     .execute();
   const config = createRoutingConfig([west, east]);
   for (const lon of [3.1, 3.2]) {
@@ -113,4 +108,23 @@ it('ignores inactive and paused departments for both inside and margin routing',
       grid3State: 'LA',
     });
   }
+});
+
+it('keeps routing to a paused department, so its callers get 503 and are never handed on', async () => {
+  await sync();
+  await testDb()
+    .updateTable('department_state')
+    .set({ lifecycle: 'paused' })
+    .where('department_id', '=', 'west')
+    .execute();
+  const config = createRoutingConfig([west, east]);
+  expect(await routeFix(testDb(), { lat: 5.05, lon: 3.1 }, config)).toEqual({
+    kind: 'inside',
+    departmentId: 'west',
+  });
+  // Nearer to paused west than to active east: still west's.
+  expect(await routeFix(testDb(), { lat: 4.999, lon: 3.1, accuracyM: 800 }, config)).toMatchObject({
+    kind: 'margin',
+    departmentId: 'west',
+  });
 });

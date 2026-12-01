@@ -31,6 +31,8 @@ export interface Config {
   departmentsFile: string;
   maxMarginM: number;
   fallbackEmergencyPhone: string;
+  /** Delivery calls in flight at once per Core host, across the departments sharing it (PRD §18.6). */
+  coreHostMaxInFlight: number;
   /** Path to the intakes JSON file. One of intakesFile / intakesJson is set. */
   intakesFile: string | undefined;
   /** The intakes JSON inline, for platforms without a writable file system (Railway). */
@@ -55,6 +57,7 @@ export interface Config {
 }
 
 export const DEFAULT_MAX_MARGIN_M = 2000;
+export const DEFAULT_CORE_HOST_MAX_IN_FLIGHT = 4;
 export const DEFAULT_FALLBACK_EMERGENCY_PHONE = '112';
 
 export const DEFAULT_LIMITS: Limits = {
@@ -165,6 +168,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     departmentsFile: get('DEPARTMENTS_FILE') ?? 'departments.json',
     maxMarginM: int('MAX_MARGIN_M', DEFAULT_MAX_MARGIN_M),
     fallbackEmergencyPhone: get('FALLBACK_EMERGENCY_PHONE') ?? DEFAULT_FALLBACK_EMERGENCY_PHONE,
+    coreHostMaxInFlight: int('CORE_HOST_MAX_IN_FLIGHT', DEFAULT_CORE_HOST_MAX_IN_FLIGHT, 1),
     intakesFile: get('INTAKES_FILE'),
     intakesJson: get('INTAKES_JSON'),
     phoneHashSecret: secret('PHONE_HASH_SECRET'),
