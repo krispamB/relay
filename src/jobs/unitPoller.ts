@@ -156,7 +156,7 @@ export async function pollUnits(ctx: AppContext, pass: { stop: boolean }): Promi
 
   const res = await safely(ctx, () => soleDepartment(ctx).core.getAllUnitStatuses());
   if (res.kind === 'auth') {
-    await pauseForAuth(ctx, `Core returned ${res.httpStatus} on GetAllUnitStatuses`);
+    await pauseForAuth(ctx, `Core returned ${res.httpStatus} on GetAllUnitStatuses`, soleDepartment(ctx).id);
     pass.stop = true;
     return;
   }

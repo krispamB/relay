@@ -93,13 +93,15 @@ async function safely<T>(ctx: AppContext, fn: () => Promise<CoreResult<T>>): Pro
 }
 
 async function pauseForAuth(ctx: AppContext, reason: string): Promise<void> {
-  const flipped = await pauseDelivery(ctx.db, soleDepartment(ctx).id, ctx.clock.now(), reason);
+  const department = soleDepartment(ctx).id;
+  const flipped = await pauseDelivery(ctx.db, department, ctx.clock.now(), reason);
   ctx.log.error({ reason, flipped }, 'Core refused the API key; delivery paused');
   if (flipped) {
-    ctx.metrics.set(METRICS.paused, 1);
+    ctx.metrics.set(METRICS.paused, 1, { department });
     await ctx.alerts.raise({
       severity: 'critical',
       code: ALERT_CODES.deliveryPaused,
+      department,
       message: `SOS delivery paused: ${reason}`,
     });
   }
@@ -165,6 +167,7 @@ export async function runPolicyCheck(ctx: AppContext): Promise<PolicyCheckOutcom
     await ctx.alerts.raise({
       severity: 'critical',
       code: ALERT_CODES.referenceMismatch,
+      department: soleDepartment(ctx).id,
       message: `SOS intake unavailable: ${result.referenceProblems.join('; ')}`,
     });
   }
@@ -172,6 +175,7 @@ export async function runPolicyCheck(ctx: AppContext): Promise<PolicyCheckOutcom
     await ctx.alerts.raise({
       severity: 'critical',
       code: ALERT_CODES.policyUnmeetable,
+      department: soleDepartment(ctx).id,
       message: `SOS intake unavailable: Core's field policy requires ${result.unmeetable.join(', ')}, which the relay cannot send`,
     });
   }
@@ -196,8 +200,8 @@ export function keyExpiryStage(expiresOn: string, now: Date): KeyExpiryStage | u
 }
 
 /** alert_log row that remembers the last key-expiry warning per stage (the purge drops it after a day). */
-export function keyExpiryLogCode(stage: KeyExpiryStage): string {
-  return `${ALERT_CODES.keyExpiring}:${stage}`;
+export function keyExpiryLogCode(stage: KeyExpiryStage, department?: string): string {
+  return `${department === undefined ? '' : `${department}:`}${ALERT_CODES.keyExpiring}:${stage}`;
 }
 
 /**
@@ -207,13 +211,14 @@ export function keyExpiryLogCode(stage: KeyExpiryStage): string {
  */
 export async function checkKeyExpiry(ctx: AppContext): Promise<KeyExpiryStage | undefined> {
   const now = ctx.clock.now();
-  const { apiKeyExpiresOn } = soleDepartment(ctx).definition;
+  const department = soleDepartment(ctx);
+  const { apiKeyExpiresOn } = department.definition;
   const stage = keyExpiryStage(apiKeyExpiresOn, now);
   if (!stage) return undefined;
 
   const claimed = await ctx.db
     .insertInto('alert_log')
-    .values({ code: keyExpiryLogCode(stage), last_sent_at: now })
+    .values({ code: keyExpiryLogCode(stage, department.id), last_sent_at: now })
     .onConflict((oc) =>
       oc
         .column('code')
@@ -229,7 +234,12 @@ export async function checkKeyExpiry(ctx: AppContext): Promise<KeyExpiryStage | 
     stage === 'expired'
       ? `The Resgrid API key expired on ${apiKeyExpiresOn}. Core will refuse it; replace it now.`
       : `The Resgrid API key expires on ${apiKeyExpiresOn} (in ${days} day${days === 1 ? '' : 's'}). Replace it before then.`;
-  await ctx.alerts.raise({ severity: 'warning', code: ALERT_CODES.keyExpiring, message });
+  await ctx.alerts.raise({
+    severity: 'warning',
+    code: ALERT_CODES.keyExpiring,
+    department: soleDepartment(ctx).id,
+    message,
+  });
   return stage;
 }
 

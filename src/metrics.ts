@@ -9,23 +9,23 @@ export interface Metrics {
 
 /** Every metric the relay emits. Labels must never carry personal data. */
 export const METRICS = {
-  /** counter {outcome: received|failed|queued|not_sent|replay|conflict} */
+  /** counter {outcome, department} */
   submissions: 'sos_submissions_total',
-  /** counter {endpoint, result: ok|auth|conflict|rejected|retryable} */
+  /** counter {endpoint, result, department} */
   coreCalls: 'sos_core_calls_total',
-  /** counter {rule} */
+  /** counter {rule, department: only for the per-department intake breaker} */
   rateLimited: 'sos_rate_limited_total',
   /** counter {grid3_state} */
   outOfCoverage: 'sos_out_of_coverage_total',
-  /** histogram {endpoint} */
+  /** histogram {endpoint, department} */
   coreLatency: 'sos_core_call_duration_seconds',
   /** histogram */
   sosLatency: 'sos_request_duration_seconds',
-  /** gauge */
+  /** gauge {department} */
   queueDepth: 'sos_queue_depth',
-  /** gauge */
+  /** gauge {department} */
   oldestQueuedAge: 'sos_oldest_queued_age_seconds',
-  /** gauge 0|1 */
+  /** gauge {department}, 0|1 */
   paused: 'sos_delivery_paused',
   /** counter {result: created|replay} */
   authSignups: 'auth_signups_total',

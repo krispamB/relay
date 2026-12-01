@@ -5,6 +5,8 @@ export interface Alert {
   severity: Severity;
   /** Stable machine code, e.g. "delivery_paused". Used for de-duplication. */
   code: string;
+  /** Stable department id when the alert concerns one department. */
+  department?: string;
   /** Human sentence. Must contain no personal data: reference and receipt id only. */
   message: string;
   reference?: string;

@@ -176,7 +176,7 @@ TEST_DATABASE_URL=postgres://user:pass@localhost:5432/relay_test npm test
 | `RECORDINGS_PER_SOS` | Voice recordings one SOS may hold (default `1`, at least 1). A further upload is refused with 409 `recording_limit`. |
 | `LIMIT_SOS_PER_USER_PER_24H`, `LIMIT_SOS_PER_PHONE_PER_24H`, `LIMIT_SOS_PER_IP_PER_HOUR` | Abuse limits (defaults 3, 3, 10). One open SOS per user (demo and real counted separately). See [`docs/app-api-contract.md`](docs/app-api-contract.md) §9. |
 | `CLIENT_IP_HEADER` | Header holding the caller's address. Unset locally. On Railway: `x-real-ip`. Wrong value means every caller shares one IP and the per-IP limits misfire. |
-| `ALERT_WEBHOOK_URL` | Where alerts go. Unset means alerts are only logged. |
+| `ALERT_WEBHOOK_URL` | Central webhook that receives every alert. Unset means only configured department webhooks receive department alerts; all alerts are still logged. |
 | `RUN_JOBS` | `false` runs the HTTP servers only (jobs elsewhere). |
 | `UNIT_POLL_INTERVAL_S` | Seconds between `GetAllUnitStatuses` calls (default 10, at least 1). The relay reads units only while a caller is watching a `dispatched` SOS; one call covers every SOS in the department. |
 
@@ -302,7 +302,7 @@ Pause and resume answer `{department, lifecycle, paused, pausedReason, pausedAt}
 
 ### Alerts
 
-One outbound webhook (`ALERT_WEBHOOK_URL`); body `{severity, code, text, reference, receiptId, at}`. The `text` field works as-is in Slack and Discord. The same code is sent at most once per 15 minutes, except a failed submission, which always sends. Every alert is also a log line.
+The central outbound webhook (`ALERT_WEBHOOK_URL`) receives every alert. A department may also configure the env var named by its `alertWebhookEnv`; its webhook receives alerts for that department. Department alerts include `department` in the body `{severity, code, text, reference, receiptId, department, at}`. The `text` field works as-is in Slack and Discord. An alert code is sent at most once per 15 minutes per department (or globally for alerts without a department), except a failed submission, which always sends. Every alert is also a log line.
 
 | Code | Severity | Meaning | What to do |
 |---|---|---|---|
@@ -322,7 +322,7 @@ One outbound webhook (`ALERT_WEBHOOK_URL`); body `{severity, code, text, referen
 
 ### Metrics
 
-`GET /metrics` on the admin port (Prometheus text format), behind the admin token. Counters: submissions by outcome, Core calls by endpoint and result, rate-limit refusals by rule, `auth_signups_total` (created, replay), `auth_signins_total` (success, invalid_credentials, rate_limited), `auth_refreshes_total` (rotated, grace, reuse_detected, revoked, invalid, rate_limited), `auth_signouts_total` (revoked, noop), `recordings_uploaded_total` (accepted, replay, recording_limit, sos_closed, key_reused), `recordings_attached_total`, and `recordings_dropped_total` by reason (`call_closed`, `sos_closed`, `sos_failed`, `attempts_exhausted`, `core_rejected`, `window_ended`, `no_bytes`). Histograms: Core latency and `POST /v1/sos` latency. Gauges: `sos_queue_depth`, `sos_oldest_queued_age_seconds`, `sos_delivery_paused` (1 while any department is paused). Metrics and logs carry no phone number, name, coordinate, recording bytes or free text.
+`GET /metrics` on the admin port (Prometheus text format), behind the admin token. Department-scoped metrics use only stable department IDs: submissions by outcome, Core calls by endpoint and result, Core latency, queue depth, oldest queued age and delivery-paused state; the burst-breaker refusal also carries its department. Other counters include rate-limit refusals by rule, `auth_signups_total` (created, replay), `auth_signins_total` (success, invalid_credentials, rate_limited), `auth_refreshes_total` (rotated, grace, reuse_detected, revoked, invalid, rate_limited), `auth_signouts_total` (revoked, noop), `recordings_uploaded_total` (accepted, replay, recording_limit, sos_closed, key_reused), `recordings_attached_total`, and `recordings_dropped_total` by reason (`call_closed`, `sos_closed`, `sos_failed`, `attempts_exhausted`, `core_rejected`, `window_ended`, `no_bytes`). The `POST /v1/sos` latency histogram is global. Metrics and logs carry no phone number, name, coordinate, recording bytes or free text.
 
 The attach worker (`recordings` job) sends each stored recording to Core with `SaveCallFile` once the call exists; a Core 401/403 on attach pauses that department's delivery like `SaveCall` does.
 

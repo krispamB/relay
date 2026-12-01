@@ -7,7 +7,6 @@ import { phoneHash } from '../crypto.js';
 import type { Block, SubmissionStatus } from '../db/types.js';
 import { type Department, soleDepartment } from '../departments/registry.js';
 import {
-  anyPaused,
   getDepartmentState,
   isPaused,
   pauseDelivery,
@@ -201,12 +200,13 @@ export async function adminRoutes(app: AdminApp, ctx: AppContext): Promise<void>
       }
       const reason = raw ? `Paused by an operator: ${raw}` : 'Paused by an operator';
       const changed = await pauseDelivery(db, department.id, clock.now(), reason);
-      ctx.metrics.set(METRICS.paused, 1);
+      ctx.metrics.set(METRICS.paused, 1, { department: department.id });
       if (changed) {
         req.log.warn({ department: department.id }, 'delivery paused by hand');
         await ctx.alerts.raise({
           severity: 'critical',
           code: ALERT_CODES.deliveryPaused,
+          department: department.id,
           message: `SOS delivery to department ${department.id} paused by an operator`,
         });
       }
@@ -226,7 +226,7 @@ export async function adminRoutes(app: AdminApp, ctx: AppContext): Promise<void>
       switch (res.kind) {
         case 'ok':
           await resumeDelivery(db, department.id);
-          ctx.metrics.set(METRICS.paused, (await anyPaused(ctx)) ? 1 : 0);
+          ctx.metrics.set(METRICS.paused, 0, { department: department.id });
           req.log.info({ department: department.id }, 'delivery resumed by an operator');
           return stateView(department);
         case 'auth':

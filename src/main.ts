@@ -46,10 +46,9 @@ async function main(): Promise<void> {
     log.warn({ code }, 'idle database connection closed'),
   );
   const metrics = createPromMetrics();
-  const alerts = createWebhookAlerter({ db, clock, log, webhookUrl: config.alertWebhookUrl });
-
   // PRD §18.3: sync the GRID3 layer and department definitions before accepting requests.
   let departments: ReturnType<typeof createDepartmentRegistry>;
+  let departmentWebhookUrls: Record<string, string>;
   try {
     const synced = await syncDepartments(db, definitions, process.env, {
       referenceLayer: loadGrid3ReferenceLayer(),
@@ -58,8 +57,13 @@ async function main(): Promise<void> {
     });
     departments = createDepartmentRegistry(
       synced.departments,
-      (core) => createCoreClient(core, { log, metrics, clock }),
+      (core, definition) => createCoreClient(core, { log, metrics, clock, department: definition.id }),
       synced.referenceLayerHash,
+    );
+    departmentWebhookUrls = Object.fromEntries(
+      synced.departments.flatMap(({ definition, alertWebhookUrl }) =>
+        alertWebhookUrl === undefined ? [] : [[definition.id, alertWebhookUrl]],
+      ),
     );
   } catch (err) {
     if (err instanceof DepartmentConfigError) {
@@ -70,9 +74,21 @@ async function main(): Promise<void> {
     throw err;
   }
 
+  const alerts = createWebhookAlerter({
+    db,
+    clock,
+    log,
+    webhookUrl: config.alertWebhookUrl,
+    departmentWebhookUrls,
+  });
+
   const ctx: AppContext = { config, db, clock, log, intakes, metrics, alerts, departments };
 
-  if (!config.alertWebhookUrl) log.warn('ALERT_WEBHOOK_URL is not set: alerts will be logged only');
+  if (!config.alertWebhookUrl) {
+    log.warn(
+      'ALERT_WEBHOOK_URL is not set: alerts are logged; department alerts may use configured department webhooks',
+    );
+  }
   const legacy = Object.keys(process.env).filter((k) => k.startsWith('RESGRID_'));
   if (legacy.length > 0) {
     log.warn(

@@ -94,6 +94,7 @@ const ROW_COLUMNS = [
   'status',
   'is_demo',
   'core_call_id',
+  'department_id',
   'core_state',
   'user_id',
   'phone_hash',
@@ -339,7 +340,7 @@ async function pollReceived(ctx: AppContext, pass: PassState): Promise<void> {
   const res = await safely(ctx, () => soleDepartment(ctx).core.getPendingCalls());
   if (res.kind === 'auth') {
     // GetPendingCalls takes no id, so a 401 or 403 here can only mean the key.
-    await pauseForAuth(ctx, `Core returned ${res.httpStatus} on GetPendingCalls`);
+    await pauseForAuth(ctx, `Core returned ${res.httpStatus} on GetPendingCalls`, soleDepartment(ctx).id);
     pass.stop = true;
     return;
   }
@@ -437,7 +438,11 @@ async function pollOne(ctx: AppContext, pass: PassState, row: Row): Promise<void
   if (res.kind === 'auth') {
     const key = await confirmKey(ctx, pass);
     if (key === 'bad') {
-      await pauseForAuth(ctx, `Core returned ${res.httpStatus} on GetCall and on GetNewCallFieldPolicy`);
+      await pauseForAuth(
+        ctx,
+        `Core returned ${res.httpStatus} on GetCall and on GetNewCallFieldPolicy`,
+        soleDepartment(ctx).id,
+      );
       pass.stop = true;
     } else if (key === 'good') {
       ctx.log.warn(
@@ -585,6 +590,7 @@ async function applyCallState(ctx: AppContext, claimed: Row, result: CallStateRe
       await ctx.alerts.raise({
         severity: 'warning',
         code: ALERT_CODES.unknownCallState,
+        ...(applied.row.department_id === null ? {} : { department: applied.row.department_id }),
         message: `Core reported ${shown} for SOS ${applied.row.reference}; its status stays ${applied.row.status}`,
         ...ids(applied.row),
       });

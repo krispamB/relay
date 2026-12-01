@@ -189,7 +189,14 @@ export async function sosRoutes(app: PublicApp, ctx: AppContext): Promise<void> 
       case 'limited': {
         const { rule, retryAfterSeconds } = outcome.hit;
         req.log.warn({ rule, demo: st.demo, retryAfterSeconds }, 'SOS refused: rate limit');
-        if (!st.demo) ctx.metrics.inc(METRICS.rateLimited, { rule });
+        if (!st.demo) {
+          ctx.metrics.inc(METRICS.rateLimited, {
+            rule,
+            ...(rule === 'intake_breaker' && outcome.departmentId
+              ? { department: outcome.departmentId }
+              : {}),
+          });
+        }
         if (rule !== 'intake_breaker') throw errors.rateLimited(retryAfterSeconds);
         if (!st.demo) {
           const { intakeBreakerCount, intakeBreakerWindowS } = ctx.config.limits;
@@ -198,6 +205,7 @@ export async function sosRoutes(app: PublicApp, ctx: AppContext): Promise<void> 
             .raise({
               severity: 'critical',
               code: ALERT_CODES.intakeBreaker,
+              department: outcome.departmentId ?? undefined,
               message: `Burst breaker tripped for department ${outcome.departmentId}: ${intakeBreakerCount} SOS in ${intakeBreakerWindowS} s; its new SOS are refused with 503`,
             })
             .catch(() => {});
@@ -222,13 +230,21 @@ export async function sosRoutes(app: PublicApp, ctx: AppContext): Promise<void> 
   function sendReplay(log: FastifyBaseLogger, reply: FastifyReply, row: Submission): FastifyReply {
     stateOf(reply.request).demo = row.is_demo;
     log.info({ receiptId: row.id, reference: row.reference, status: row.status }, 'SOS replay');
-    if (!row.is_demo) ctx.metrics.inc(METRICS.submissions, { outcome: 'replay' });
+    if (!row.is_demo)
+      ctx.metrics.inc(METRICS.submissions, {
+        outcome: 'replay',
+        ...(row.department_id === null ? {} : { department: row.department_id }),
+      });
     return reply.code(httpStatusFor(row.status)).send(receiptFor(row));
   }
 
   function conflict(log: FastifyBaseLogger, open: Submission, demo: boolean): ApiError {
     log.info({ receiptId: open.id, reference: open.reference }, 'SOS refused: one already open');
-    if (!demo) ctx.metrics.inc(METRICS.submissions, { outcome: 'conflict' });
+    if (!demo)
+      ctx.metrics.inc(METRICS.submissions, {
+        outcome: 'conflict',
+        ...(open.department_id === null ? {} : { department: open.department_id }),
+      });
     return openSubmissionError(open);
   }
 
@@ -275,14 +291,22 @@ export async function sosRoutes(app: PublicApp, ctx: AppContext): Promise<void> 
         } catch (err) {
           req.log.error({ ...ids, ...safeErr(err) }, 'could not re-read submission; answering queued');
         }
-        if (status === 'queued' && !st.demo) ctx.metrics.inc(METRICS.submissions, { outcome: 'queued' });
+        if (status === 'queued' && !st.demo)
+          ctx.metrics.inc(METRICS.submissions, {
+            outcome: 'queued',
+            ...(row.department_id === null ? {} : { department: row.department_id }),
+          });
         return reply.code(httpStatusFor(status)).send(receiptFor(row, status));
       }
       case 'queued':
       case 'busy': // Only a capped (worker) attempt is ever busy; listed for completeness.
       case 'not_attempted':
         await releaseHold(req, row);
-        if (!st.demo) ctx.metrics.inc(METRICS.submissions, { outcome: 'queued' });
+        if (!st.demo)
+          ctx.metrics.inc(METRICS.submissions, {
+            outcome: 'queued',
+            ...(row.department_id === null ? {} : { department: row.department_id }),
+          });
         return reply.code(202).send(receiptFor(row, 'queued'));
     }
   }

@@ -139,7 +139,7 @@ describe('pause and resume', () => {
     });
     expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).lifecycle).toBe('paused');
     expect(ctx.alerts.codes()).toEqual(['delivery_paused']);
-    expect(await metrics.render()).toContain('sos_delivery_paused 1');
+    expect(await metrics.render()).toContain(`sos_delivery_paused{department="${TEST_DEPARTMENT_ID}"} 1`);
     // second call, no body at all: already paused, no second alert
     const again = await call('POST', PAUSE);
     expect(again.statusCode).toBe(200);
@@ -448,12 +448,14 @@ describe('erasure', () => {
 describe('/metrics', () => {
   it('serves Prometheus text with the Prometheus implementation', async () => {
     const metrics = createPromMetrics();
-    metrics.inc(METRICS.submissions, { outcome: 'received' });
+    metrics.inc(METRICS.submissions, { outcome: 'received', department: TEST_DEPARTMENT_ID });
     const { call } = await setup({ metrics });
     const res = await call('GET', '/metrics');
     expect(res.statusCode).toBe(200);
     expect(res.headers['content-type']).toMatch(/^text\/plain/);
-    expect(res.body).toContain('sos_submissions_total{outcome="received"} 1');
+    expect(res.body).toContain(
+      `sos_submissions_total{outcome="received",department="${TEST_DEPARTMENT_ID}"} 1`,
+    );
   });
 
   it('is 404 with another implementation', async () => {
