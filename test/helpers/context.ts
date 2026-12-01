@@ -2,13 +2,20 @@ import { sql, type Updateable } from 'kysely';
 import { inject } from 'vitest';
 import { RecordingAlerter } from '../../src/alerts.js';
 import { FakeClock } from '../../src/clock.js';
-import { type Config, DEFAULT_LIMITS, DEFAULT_SOS_NATURE_TEXT } from '../../src/config.js';
+import {
+  type Config,
+  DEFAULT_FALLBACK_EMERGENCY_PHONE,
+  DEFAULT_LIMITS,
+  DEFAULT_MAX_MARGIN_M,
+  DEFAULT_SOS_NATURE_TEXT,
+} from '../../src/config.js';
 import type { AppContext } from '../../src/context.js';
 import type { CoreClient } from '../../src/core/types.js';
 import { createDb, type Db } from '../../src/db/index.js';
 import type { DepartmentStateTable } from '../../src/db/types.js';
 import { type DepartmentDefinition, parseDepartments } from '../../src/departments/definitions.js';
 import { DepartmentRegistry } from '../../src/departments/registry.js';
+import { syncDepartments } from '../../src/departments/sync.js';
 import { type Intakes, parseIntakes } from '../../src/intakes.js';
 import { silentLogger } from '../../src/logger.js';
 import { NoopMetrics } from '../../src/metrics.js';
@@ -48,7 +55,7 @@ export function testDefinitionInput(overrides: Record<string, unknown> = {}): Re
     apiKeyExpiresOn: '2028-01-01',
     callTypeName: 'Public SOS',
     priorityId: 3,
-    geometry: { geojson: squareGeoJson(6.0, 4.5) },
+    geometry: { geojson: squareGeoJson(3.25, 6.5, 0.25) },
     ...overrides,
   };
 }
@@ -97,6 +104,8 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     logLevel: 'silent',
     clientIpHeader: 'x-real-ip',
     departmentsFile: '(test)',
+    maxMarginM: DEFAULT_MAX_MARGIN_M,
+    fallbackEmergencyPhone: DEFAULT_FALLBACK_EMERGENCY_PHONE,
     intakesFile: '(test)',
     intakesJson: undefined,
     phoneHashSecret: 'phone-hash-secret-for-tests-01234567890',
@@ -171,13 +180,23 @@ export async function setTestDepartmentState(
     .execute();
 }
 
-/** Marks the startup check as passed "now", so the real intake is available (PRD §6.4). */
-export async function markHealthy(ctx: Pick<AppContext, 'db' | 'clock'>): Promise<void> {
+/** Installs the test registry’s coverage through the same sync used at boot. */
+export async function syncTestDepartments(ctx: Pick<AppContext, 'db' | 'departments'>): Promise<void> {
+  const definitions = ctx.departments.all.map((d) => d.definition);
+  const env = Object.fromEntries(definitions.map((d) => [d.apiKeyEnv, TEST_API_KEY]));
+  await syncDepartments(ctx.db, definitions, env);
+}
+
+/** Marks the startup check as passed "now", so the department is available (PRD §6.4). */
+export async function markHealthy(
+  ctx: Pick<AppContext, 'db' | 'clock'>,
+  departmentId = TEST_DEPARTMENT_ID,
+): Promise<void> {
   const now = ctx.clock.now();
   await ctx.db
     .updateTable('department_state')
     .set({ check_status: 'ok', check_at: now, check_ok_at: now })
-    .where('department_id', '=', TEST_DEPARTMENT_ID)
+    .where('department_id', '=', departmentId)
     .execute();
 }
 

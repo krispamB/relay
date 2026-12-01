@@ -33,10 +33,19 @@ describe('config', () => {
   it('loads a valid environment with defaults', () => {
     const c = loadConfig(baseEnv);
     expect(c.departmentsFile).toBe('departments.json');
+    expect(c.maxMarginM).toBe(2000);
+    expect(c.fallbackEmergencyPhone).toBe('112');
     expect(c).not.toHaveProperty('resgrid');
     expect(c.limits.sosPerUserPer24h).toBe(3);
     expect(c.sosNatureText).toBe('SOS – caller recording to follow');
     expect(c.host).toBe('::');
+  });
+
+  it('reads the location routing overrides', () => {
+    const c = loadConfig({ ...baseEnv, MAX_MARGIN_M: '0', FALLBACK_EMERGENCY_PHONE: '999' });
+    expect(c.maxMarginM).toBe(0);
+    expect(c.fallbackEmergencyPhone).toBe('999');
+    expect(() => loadConfig({ ...baseEnv, MAX_MARGIN_M: '-1' })).toThrow(/MAX_MARGIN_M/);
   });
 
   it('lists every problem at once', () => {

@@ -29,6 +29,8 @@ export interface Config {
    * Default `departments.json`, which the image carries. Each department's Core settings live there.
    */
   departmentsFile: string;
+  maxMarginM: number;
+  fallbackEmergencyPhone: string;
   /** Path to the intakes JSON file. One of intakesFile / intakesJson is set. */
   intakesFile: string | undefined;
   /** The intakes JSON inline, for platforms without a writable file system (Railway). */
@@ -51,6 +53,9 @@ export interface Config {
   unitPollIntervalS: number;
   limits: Limits;
 }
+
+export const DEFAULT_MAX_MARGIN_M = 2000;
+export const DEFAULT_FALLBACK_EMERGENCY_PHONE = '112';
 
 export const DEFAULT_LIMITS: Limits = {
   sosPerUserPer24h: 3,
@@ -158,6 +163,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     logLevel: get('LOG_LEVEL') ?? 'info',
     clientIpHeader: get('CLIENT_IP_HEADER')?.toLowerCase(),
     departmentsFile: get('DEPARTMENTS_FILE') ?? 'departments.json',
+    maxMarginM: int('MAX_MARGIN_M', DEFAULT_MAX_MARGIN_M),
+    fallbackEmergencyPhone: get('FALLBACK_EMERGENCY_PHONE') ?? DEFAULT_FALLBACK_EMERGENCY_PHONE,
     intakesFile: get('INTAKES_FILE'),
     intakesJson: get('INTAKES_JSON'),
     phoneHashSecret: secret('PHONE_HASH_SECRET'),
