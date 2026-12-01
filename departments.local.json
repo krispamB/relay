@@ -8,6 +8,6 @@
     "apiKeyExpiresOn": "2030-01-01",
     "callTypeName": "Public SOS",
     "priorityId": 3,
-    "geometry": { "file": "departments/bayelsa.geojson" }
+    "geometry": { "grid3State": "BY" }
   }
 ]

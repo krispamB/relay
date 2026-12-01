@@ -50,7 +50,9 @@ function adjacentDepartments(west = scriptedCore(ok('west')), east = scriptedCor
   return new DepartmentRegistry([
     {
       id: TEST_DEPARTMENT_ID,
-      definition: testDefinition({ geometry: { geojson: squareGeoJson(3, 5, 0.125) } }),
+      definition: testDefinition({
+        geometry: { withinGrid3State: 'LA', geojson: squareGeoJson(3, 5, 0.125) },
+      }),
       core: west,
     },
     {
@@ -58,7 +60,7 @@ function adjacentDepartments(west = scriptedCore(ok('west')), east = scriptedCor
       definition: testDefinition({
         id: 'east',
         callTypeName: 'East SOS',
-        geometry: { geojson: squareGeoJson(3.125, 5, 0.125) },
+        geometry: { withinGrid3State: 'LA', geojson: squareGeoJson(3.125, 5, 0.125) },
       }),
       core: east,
     },
@@ -171,19 +173,21 @@ it('refuses uncovered locations before SOS limits and emits only the aggregate c
   const uncovered = {
     location: { lat, lon, accuracyM: 10_000, capturedAt: isoAgo(h.ctx, 1000), source: 'gps' },
   };
-  for (let i = 0; i < 2; i++) {
-    const res = await d.send(uncovered);
+  const outsideLon = 20.234567;
+  const outsideNigeria = { location: { ...uncovered.location, lon: outsideLon } };
+  for (const payload of [uncovered, outsideNigeria]) {
+    const res = await d.send(payload);
     expect(res.status).toBe(422);
     expect(res.body).toMatchObject({ error: { code: 'out_of_coverage' }, fallbackPhone: '999' });
   }
   expect(await submissionCount(h)).toBe(0);
   expect(core.calls).toHaveLength(0);
   expect(h.metrics.incs).toEqual([
-    { name: METRICS.outOfCoverage, labels: { grid3_state: 'unknown' } },
-    { name: METRICS.outOfCoverage, labels: { grid3_state: 'unknown' } },
+    { name: METRICS.outOfCoverage, labels: { grid3_state: 'FC' } },
+    { name: METRICS.outOfCoverage, labels: { grid3_state: 'outside_ng' } },
   ]);
   const logs = lines.join('');
-  for (const sensitive of [String(lat), String(lon), d.user.id, d.user.phone]) {
+  for (const sensitive of [String(lat), String(lon), String(outsideLon), d.user.id, d.user.phone]) {
     expect(logs).not.toContain(sensitive);
   }
 
@@ -197,6 +201,6 @@ it('refuses uncovered locations before SOS limits and emits only the aggregate c
 
 it('registers the out-of-coverage counter in Prometheus', async () => {
   const metrics = createPromMetrics();
-  metrics.inc(METRICS.outOfCoverage, { grid3_state: 'unknown' });
-  expect(await metrics.render()).toContain('sos_out_of_coverage_total{grid3_state="unknown"} 1');
+  metrics.inc(METRICS.outOfCoverage, { grid3_state: 'FC' });
+  expect(await metrics.render()).toContain('sos_out_of_coverage_total{grid3_state="FC"} 1');
 });

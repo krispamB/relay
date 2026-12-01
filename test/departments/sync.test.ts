@@ -7,7 +7,7 @@ import {
   loadDepartmentsFile,
   parseDepartments,
 } from '../../src/departments/definitions.js';
-import { INITIAL_LIFECYCLE, syncDepartments } from '../../src/departments/sync.js';
+import { INITIAL_LIFECYCLE, syncDepartments as sync } from '../../src/departments/sync.js';
 import {
   closeTestDb,
   resetDb,
@@ -16,6 +16,7 @@ import {
   TEST_DEPARTMENT_ID,
   testDb,
   testDefinitionInput,
+  testGrid3Layer,
 } from '../helpers/context.js';
 
 beforeEach(() => resetDb());
@@ -25,19 +26,28 @@ const KEY_A = `rgk_alphaaaa_${'a'.repeat(43)}`;
 const KEY_B = `rgk_bravobbb_${'b'.repeat(43)}`;
 const env = { ALPHA_KEY: KEY_A, BRAVO_KEY: KEY_B };
 
+function syncDepartments(
+  db: Db,
+  definitions: DepartmentDefinition[],
+  env: Record<string, string | undefined>,
+  opts: Partial<Parameters<typeof sync>[3]> = {},
+) {
+  return sync(db, definitions, env, { referenceLayer: testGrid3Layer, ...opts });
+}
+
 function defs(...overrides: Record<string, unknown>[]): DepartmentDefinition[] {
   return parseDepartments(overrides.map((o) => testDefinitionInput(o)));
 }
 const alpha = (o: Record<string, unknown> = {}) => ({
   id: 'alpha',
   apiKeyEnv: 'ALPHA_KEY',
-  geometry: { geojson: squareGeoJson(5.0, 4.0) },
+  geometry: { withinGrid3State: 'LA', geojson: squareGeoJson(5.0, 4.0) },
   ...o,
 });
 const bravo = (o: Record<string, unknown> = {}) => ({
   id: 'bravo',
   apiKeyEnv: 'BRAVO_KEY',
-  geometry: { geojson: squareGeoJson(6.0, 4.0) },
+  geometry: { withinGrid3State: 'LA', geojson: squareGeoJson(6.0, 4.0) },
   ...o,
 });
 
@@ -80,6 +90,58 @@ async function failure(p: Promise<unknown>): Promise<DepartmentConfigError> {
 }
 
 describe('syncDepartments', () => {
+  it('uses the referenced state geometry and syncs states with no department', async () => {
+    await syncDepartments(testDb(), defs(alpha({ geometry: { grid3State: 'BY' } })), env);
+    expect(await geometries()).toMatchObject([{ department_id: 'alpha', source: 'grid3:state:BY' }]);
+    const result = await sql<{ matches: boolean }>`
+      SELECT ST_Equals(d.geom, s.geom) AS matches
+      FROM department_geometries d CROSS JOIN grid3_states s
+      WHERE d.department_id = 'alpha' AND s.code = 'BY'`.execute(testDb());
+    expect(result.rows).toEqual([{ matches: true }]);
+    const states = await sql<{ code: string; name: string; dataset_version: string }>`
+      SELECT code, name, dataset_version FROM grid3_states ORDER BY code`.execute(testDb());
+    expect(states.rows).toContainEqual({ code: 'FC', name: 'Test FCT', dataset_version: 'test-v1' });
+  });
+
+  it.each([{ grid3State: 'ZZ' }, { withinGrid3State: 'ZZ', geojson: squareGeoJson(5, 4) }])(
+    'refuses an unknown GRID3 state code',
+    async (geometry) => {
+      const error = await failure(syncDepartments(testDb(), defs(alpha({ geometry })), env));
+      expect(error.problems).toEqual(['department "alpha": unknown GRID3 state "ZZ"']);
+      expect(await geometries()).toEqual([]);
+    },
+  );
+
+  it('accepts a custom area within its claimed GRID3 state and allows about 50 m beyond the border', async () => {
+    await syncDepartments(
+      testDb(),
+      defs(
+        alpha({ geometry: { withinGrid3State: 'BY', geojson: squareGeoJson(7.2, 2.2, 0.01) } }),
+        bravo({ geometry: { withinGrid3State: 'BY', geojson: squareGeoJson(6.9998, 2.4, 0.01) } }),
+      ),
+      env,
+    );
+    expect(await geometries()).toMatchObject([
+      { department_id: 'alpha', source: 'custom' },
+      { department_id: 'bravo', source: 'custom' },
+    ]);
+  });
+
+  it('rejects a custom area crossing into the next state beyond the tolerance', async () => {
+    const error = await failure(
+      syncDepartments(
+        testDb(),
+        defs(alpha({ geometry: { withinGrid3State: 'BY', geojson: squareGeoJson(6.999, 2.4, 0.01) } })),
+        env,
+      ),
+    );
+    expect(error.problems).toEqual([
+      'department "alpha": geometry extends beyond GRID3 state "BY" and its 50 m buffer',
+    ]);
+    expect(await geometries()).toEqual([]);
+    expect((await sql`SELECT code FROM grid3_states`.execute(testDb())).rows).toEqual([]);
+  });
+
   it('writes each definition as a valid MultiPolygon in WGS 84, with an active state row', async () => {
     const res = await syncDepartments(testDb(), defs(alpha(), bravo()), env);
     expect(res.written).toEqual(['alpha', 'bravo']);
@@ -91,7 +153,7 @@ describe('syncDepartments', () => {
     ]);
     const rows = await geometries();
     expect(rows).toMatchObject([
-      { department_id: 'alpha', source: 'custom:inline', valid: true, type: 'MULTIPOLYGON', srid: 4326 },
+      { department_id: 'alpha', source: 'custom', valid: true, type: 'MULTIPOLYGON', srid: 4326 },
       { department_id: 'bravo', valid: true, type: 'MULTIPOLYGON', srid: 4326 },
     ]);
     expect(rows[0]!.area).toBeCloseTo(0.01, 6);
@@ -127,7 +189,7 @@ describe('syncDepartments', () => {
       .execute();
     const res = await syncDepartments(
       testDb(),
-      defs(alpha({ geometry: { geojson: squareGeoJson(5.0, 4.0, 0.2) } }), bravo()),
+      defs(alpha({ geometry: { withinGrid3State: 'LA', geojson: squareGeoJson(5.0, 4.0, 0.2) } }), bravo()),
       env,
     );
     expect(res.written).toEqual(['alpha']);
@@ -161,7 +223,7 @@ describe('syncDepartments', () => {
     const err = await failure(
       syncDepartments(
         testDb(),
-        defs(alpha(), bravo({ geometry: { geojson: squareGeoJson(5.05, 4.0) } })),
+        defs(alpha(), bravo({ geometry: { withinGrid3State: 'LA', geojson: squareGeoJson(5.05, 4.0) } })),
         env,
       ),
     );
@@ -175,7 +237,7 @@ describe('syncDepartments', () => {
   it('allows adjacent departments that share an edge', async () => {
     const res = await syncDepartments(
       testDb(),
-      defs(alpha(), bravo({ geometry: { geojson: squareGeoJson(5.1, 4.0) } })),
+      defs(alpha(), bravo({ geometry: { withinGrid3State: 'LA', geojson: squareGeoJson(5.1, 4.0) } })),
       env,
     );
     expect(res.written).toEqual(['alpha', 'bravo']);
@@ -185,7 +247,7 @@ describe('syncDepartments', () => {
   it('allows a boundary sliver below the overlap tolerance', async () => {
     const res = await syncDepartments(
       testDb(),
-      defs(alpha(), bravo({ geometry: { geojson: squareGeoJson(5.099999, 4.0) } })),
+      defs(alpha(), bravo({ geometry: { withinGrid3State: 'LA', geojson: squareGeoJson(5.099999, 4.0) } })),
       env,
     );
     expect(res.written).toEqual(['alpha', 'bravo']);
@@ -202,7 +264,11 @@ describe('syncDepartments', () => {
       .execute();
 
     const err = await failure(
-      syncDepartments(db, defs(alpha(), bravo({ geometry: { geojson: squareGeoJson(5.05, 4.0) } })), env),
+      syncDepartments(
+        db,
+        defs(alpha(), bravo({ geometry: { withinGrid3State: 'LA', geojson: squareGeoJson(5.05, 4.0) } })),
+        env,
+      ),
     );
     expect(err.message).toContain('alpha');
     expect(err.message).toContain('bravo');
@@ -239,8 +305,8 @@ describe('syncDepartments', () => {
     const res = await syncDepartments(
       testDb(),
       defs(
-        alpha({ geometry: { geojson: parentWithHole } }),
-        bravo({ geometry: { geojson: squareGeoJson(5.05, 4.05, 0.1) } }),
+        alpha({ geometry: { withinGrid3State: 'LA', geojson: parentWithHole } }),
+        bravo({ geometry: { withinGrid3State: 'LA', geojson: squareGeoJson(5.05, 4.05, 0.1) } }),
       ),
       env,
     );
@@ -262,7 +328,12 @@ describe('syncDepartments', () => {
     };
     const warnings: unknown[] = [];
     const log = { warn: (obj: unknown) => warnings.push(obj), info: () => {} } as never;
-    const res = await syncDepartments(testDb(), defs(alpha({ geometry: { geojson: bowTie } })), env, { log });
+    const res = await syncDepartments(
+      testDb(),
+      defs(alpha({ geometry: { withinGrid3State: 'LA', geojson: bowTie } })),
+      env,
+      { log },
+    );
     expect(res.repaired).toEqual([{ id: 'alpha', reason: expect.stringContaining('Self-intersection') }]);
     expect(warnings).toEqual([{ department: 'alpha', reason: expect.stringContaining('Self-intersection') }]);
     const [row] = await geometries();
@@ -283,7 +354,11 @@ describe('syncDepartments', () => {
       ],
     };
     const err = await failure(
-      syncDepartments(testDb(), defs(alpha({ geometry: { geojson: flat } }), bravo()), env),
+      syncDepartments(
+        testDb(),
+        defs(alpha({ geometry: { withinGrid3State: 'LA', geojson: flat } }), bravo()),
+        env,
+      ),
     );
     expect(err.message).toContain('department "alpha": geometry is invalid and cannot be repaired');
     expect(await geometries()).toEqual([]);
@@ -302,7 +377,11 @@ describe('syncDepartments', () => {
       ],
     };
     const err = await failure(
-      syncDepartments(testDb(), defs(alpha({ geometry: { geojson: tooShort } })), env),
+      syncDepartments(
+        testDb(),
+        defs(alpha({ geometry: { withinGrid3State: 'LA', geojson: tooShort } })),
+        env,
+      ),
     );
     expect(err.problems).toEqual([
       expect.stringMatching(/^department "alpha": geometry is invalid and cannot be repaired/),
@@ -335,9 +414,11 @@ describe('the repo definitions', () => {
   it.each(['departments.json', 'departments.local.json'])('%s loads and syncs', async (file) => {
     const d = loadDepartmentsFile(file);
     expect(d.map((x) => x.id)).toEqual(['bayelsa']);
-    expect(d[0]!.geometry.tag).toBe('custom:departments/bayelsa.geojson');
+    expect(d[0]!.geometry).toEqual({ kind: 'grid3', state: 'BY' });
     const res = await syncDepartments(testDb(), d, { BAYELSA_CORE_API_KEY: TEST_API_KEY });
     expect(res.repaired).toEqual([]);
-    expect(await geometries()).toMatchObject([{ department_id: 'bayelsa', valid: true }]);
+    expect(await geometries()).toMatchObject([
+      { department_id: 'bayelsa', source: 'grid3:state:BY', valid: true },
+    ]);
   });
 });

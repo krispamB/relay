@@ -17,7 +17,10 @@ export interface Department {
 export class DepartmentRegistry {
   private readonly byId: Map<string, Department>;
 
-  constructor(departments: Department[]) {
+  constructor(
+    departments: Department[],
+    readonly referenceLayerHash?: string,
+  ) {
     this.byId = new Map(departments.map((d) => [d.id, d]));
     if (this.byId.size !== departments.length) throw new Error('department ids must be unique');
   }
@@ -35,6 +38,7 @@ export class DepartmentRegistry {
 export function createDepartmentRegistry(
   resolved: ResolvedDepartment[],
   makeCore: (cfg: { apiBase: string; apiKey: string }, definition: DepartmentDefinition) => CoreClient,
+  referenceLayerHash: string,
 ): DepartmentRegistry {
   return new DepartmentRegistry(
     resolved.map(({ definition, apiKey }) => ({
@@ -42,6 +46,7 @@ export function createDepartmentRegistry(
       definition,
       core: makeCore({ apiBase: definition.coreBaseUrl, apiKey }, definition),
     })),
+    referenceLayerHash,
   );
 }
 

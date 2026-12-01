@@ -14,16 +14,19 @@ export type RoutedFix =
   | { kind: 'inside'; departmentId: string }
   | { kind: 'margin'; departmentId: string; outsideM: number };
 
+export type UncoveredFix = { kind: 'out_of_coverage'; grid3State: string };
+
 export interface RoutingConfig {
   readonly version: string;
   readonly marginsJson: string;
   readonly largestMarginM: number;
 }
 
-/** Fingerprints the parsed definitions (including resolved GeoJSON) and the global margin. */
+/** Fingerprints the definitions, global margin and GRID3 reference used at boot. */
 export function createRoutingConfig(
   definitions: readonly DepartmentDefinition[],
   maxMarginM = DEFAULT_MAX_MARGIN_M,
+  referenceLayerHash?: string,
 ): RoutingConfig {
   const ordered = [...definitions].sort((a, b) => a.id.localeCompare(b.id));
   const margins = ordered.map((d) => ({
@@ -32,7 +35,7 @@ export function createRoutingConfig(
   }));
   return {
     version: createHash('sha256')
-      .update(JSON.stringify({ definitions: ordered, maxMarginM }))
+      .update(JSON.stringify({ definitions: ordered, maxMarginM, referenceLayerHash }))
       .digest('hex'),
     marginsJson: JSON.stringify(margins),
     largestMarginM: Math.max(0, ...margins.map((d) => d.margin_m)),
@@ -40,14 +43,13 @@ export function createRoutingConfig(
 }
 
 /** Selects an active owner in one PostGIS snapshot. Shared edges and distance ties use department ID. */
-export async function routeFix(
-  db: Db,
-  fix: Fix,
-  config: RoutingConfig,
-): Promise<RoutedFix | { kind: 'out_of_coverage' }> {
+export async function routeFix(db: Db, fix: Fix, config: RoutingConfig): Promise<RoutedFix | UncoveredFix> {
   const accuracyM = Math.max(0, fix.accuracyM ?? 0);
   const searchRadiusM = Math.min(accuracyM, config.largestMarginM);
-  const result = await sql<{ department_id: string; outside_m: number | null }>`
+  const result = await sql<
+    | { department_id: string; outside_m: number | null; grid3_state: null }
+    | { department_id: null; outside_m: null; grid3_state: string }
+  >`
     WITH fix AS (
       SELECT ST_SetSRID(ST_MakePoint(${fix.lon}, ${fix.lat}), 4326) AS point
     ),
@@ -77,12 +79,23 @@ export async function routeFix(
         AND ST_DWithin(g.geom::geography, fix.point::geography, LEAST(${accuracyM}::double precision, m.margin_m))
       ORDER BY outside_m, g.department_id COLLATE "C"
       LIMIT 1
+    ),
+    routed AS (
+      SELECT * FROM inside
+      UNION ALL
+      SELECT * FROM margin
     )
-    SELECT * FROM inside
+    SELECT department_id, outside_m, NULL::text AS grid3_state FROM routed
     UNION ALL
-    SELECT * FROM margin`.execute(db);
-  const row = result.rows[0];
-  if (!row) return { kind: 'out_of_coverage' };
+    SELECT NULL, NULL, COALESCE((
+      SELECT s.code FROM grid3_states s CROSS JOIN fix
+      WHERE ST_Covers(s.geom, fix.point)
+      ORDER BY s.code COLLATE "C"
+      LIMIT 1
+    ), 'outside_ng')
+    WHERE NOT EXISTS (SELECT 1 FROM routed)`.execute(db);
+  const row = result.rows[0]!;
+  if (row.department_id === null) return { kind: 'out_of_coverage', grid3State: row.grid3_state };
   if (row.outside_m === null) return { kind: 'inside', departmentId: row.department_id };
   return { kind: 'margin', departmentId: row.department_id, outsideM: row.outside_m };
 }
