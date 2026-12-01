@@ -19,6 +19,7 @@ import {
   closeTestDb,
   DEMO_INTAKE_CODE,
   resetDb,
+  TEST_DEPARTMENT_ID,
   TEST_INTAKE_CODE,
   type TestContext,
 } from '../helpers/context.js';
@@ -75,6 +76,7 @@ afterEach(async () => {
 // ---------------------------------------------------------------------------------------------
 
 const ctxOf = (): TestContext => h!.ctx;
+const RESUME = `/admin/v1/departments/${TEST_DEPARTMENT_ID}/resume`;
 const appOf = (): PublicApp => h!.app;
 
 let userSeq = 0;
@@ -263,12 +265,12 @@ describe('Core refuses the API key (401)', () => {
     expect(replay.body.status).toBe('failed');
     expect((await getStatus(replay.body.receiptId, tokenA)).body.status).toBe('failed');
 
-    // The paused department is excluded from coverage for both callers' new SOS.
+    // The paused department still owns its area: both callers' new SOS get 503, nothing is saved.
     const againA = await postSos(appOf(), { token: tokenA, body: sosBody(ctxOf()) });
-    expect(againA.status).toBe(422);
-    expect(againA.body).toMatchObject({ error: { code: 'out_of_coverage' }, fallbackPhone: '112' });
+    expect(againA.status).toBe(503);
+    expect(againA.body.error).toMatchObject({ code: 'unavailable' });
     const second = await postSos(appOf(), { token: tokenB, body: sosBody(ctxOf()) });
-    expect(second.status).toBe(422);
+    expect(second.status).toBe(503);
     expect((await getIntake()).body.available).toBe(false);
 
     // The worker makes no Core call while paused.
@@ -277,11 +279,11 @@ describe('Core refuses the API key (401)', () => {
     expect(mock.control.requests()).toHaveLength(before);
 
     // Resume with the key still wrong: refused, stays paused.
-    const refused = await adminPost('/admin/v1/delivery/resume');
+    const refused = await adminPost(RESUME);
     expect(refused.status).toBe(409);
 
     mock.control.setApiKey(DEFAULT_API_KEY);
-    const resumed = await adminPost('/admin/v1/delivery/resume');
+    const resumed = await adminPost(RESUME);
     expect(resumed.status).toBe(200);
     expect(resumed.body.paused).toBe(false);
     expect((await getIntake()).body.available).toBe(true);
@@ -320,7 +322,7 @@ describe('Core refuses the API key (401)', () => {
     expect((await getStatus(a.body.receiptId, tokenA)).body.status).toBe('queued');
 
     mock.control.setApiKey(DEFAULT_API_KEY);
-    expect((await adminPost('/admin/v1/delivery/resume')).status).toBe(200);
+    expect((await adminPost(RESUME)).status).toBe(200);
     await passAfter(10);
     expect((await getStatus(a.body.receiptId, tokenA)).body.status).toBe('received');
     expect(mock.control.calls().map((c) => c.ExternalId)).toEqual([a.body.receiptId]);

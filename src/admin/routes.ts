@@ -5,8 +5,9 @@ import { DAY } from '../clock.js';
 import type { AppContext } from '../context.js';
 import { phoneHash } from '../crypto.js';
 import type { Block, SubmissionStatus } from '../db/types.js';
-import { soleDepartment } from '../departments/registry.js';
+import { type Department, soleDepartment } from '../departments/registry.js';
 import {
+  anyPaused,
   getDepartmentState,
   isPaused,
   pauseDelivery,
@@ -22,6 +23,8 @@ const NullableString = Type.Union([Type.String(), Type.Null()]);
 const NullableNumber = Type.Union([Type.Number(), Type.Null()]);
 
 const StateBody = Type.Object({
+  department: Type.String(),
+  lifecycle: Type.String(),
   paused: Type.Boolean(),
   pausedReason: NullableString,
   pausedAt: NullableString,
@@ -107,9 +110,24 @@ function blockView(b: Block) {
 export async function adminRoutes(app: AdminApp, ctx: AppContext): Promise<void> {
   const { db, clock } = ctx;
 
-  const stateView = async () => {
-    const s = await getDepartmentState(db, soleDepartment(ctx).id);
-    return { paused: isPaused(s), pausedReason: s.paused_reason, pausedAt: iso(s.paused_at) };
+  const DepartmentParams = Type.Object({ id: Type.String({ minLength: 1, maxLength: 64 }) });
+
+  /** A department the relay serves; 404 for any other id. */
+  const departmentOf = (id: string): Department => {
+    const department = ctx.departments.get(id);
+    if (!department) throw errors.notFound();
+    return department;
+  };
+
+  const stateView = async (department: Department) => {
+    const s = await getDepartmentState(db, department.id);
+    return {
+      department: department.id,
+      lifecycle: s.lifecycle,
+      paused: isPaused(s),
+      pausedReason: s.paused_reason,
+      pausedAt: iso(s.paused_at),
+    };
   };
 
   app.get('/admin/v1/health', { schema: { response: { 200: HealthBody } } }, async () => {
@@ -166,56 +184,72 @@ export async function adminRoutes(app: AdminApp, ctx: AppContext): Promise<void>
     };
   });
 
-  app.post('/admin/v1/delivery/pause', { schema: { response: { 200: StateBody } } }, async (req) => {
-    // The body is optional, so it is checked by hand: a missing body fails schema validation.
-    const raw = (req.body as { reason?: unknown } | undefined | null)?.reason;
-    if (raw !== undefined && (typeof raw !== 'string' || raw.length < 1 || raw.length > 200)) {
-      throw errors.badRequest('invalid_request', 'reason must be a string of 1 to 200 characters.');
-    }
-    const reason = raw ? `Paused by an operator: ${raw}` : 'Paused by an operator';
-    const changed = await pauseDelivery(db, soleDepartment(ctx).id, clock.now(), reason);
-    ctx.metrics.set(METRICS.paused, 1);
-    if (changed) {
-      req.log.warn('delivery paused by hand');
-      await ctx.alerts.raise({
-        severity: 'critical',
-        code: ALERT_CODES.deliveryPaused,
-        message: 'SOS delivery paused by an operator',
-      });
-    }
-    return stateView();
-  });
+  // PRD §8.4, §18.6: pause and resume act on one department. Other departments keep delivering.
+  app.post(
+    '/admin/v1/departments/:id/pause',
+    { schema: { params: DepartmentParams, response: { 200: StateBody } } },
+    async (req) => {
+      const department = departmentOf(req.params.id);
+      // The body is optional, so it is checked by hand: a missing body fails schema validation.
+      const raw = (req.body as { reason?: unknown } | undefined | null)?.reason;
+      if (raw !== undefined && (typeof raw !== 'string' || raw.length < 1 || raw.length > 200)) {
+        throw errors.badRequest('invalid_request', 'reason must be a string of 1 to 200 characters.');
+      }
+      const before = await getDepartmentState(db, department.id);
+      if (before.lifecycle === 'inactive') {
+        throw new ApiError(409, 'department_inactive', 'The department is inactive and takes no SOS.');
+      }
+      const reason = raw ? `Paused by an operator: ${raw}` : 'Paused by an operator';
+      const changed = await pauseDelivery(db, department.id, clock.now(), reason);
+      ctx.metrics.set(METRICS.paused, 1);
+      if (changed) {
+        req.log.warn({ department: department.id }, 'delivery paused by hand');
+        await ctx.alerts.raise({
+          severity: 'critical',
+          code: ALERT_CODES.deliveryPaused,
+          message: `SOS delivery to department ${department.id} paused by an operator`,
+        });
+      }
+      return stateView(department);
+    },
+  );
 
-  app.post('/admin/v1/delivery/resume', { schema: { response: { 200: StateBody } } }, async (req) => {
-    const s = await getDepartmentState(db, soleDepartment(ctx).id);
-    if (!isPaused(s)) return stateView();
-    const res = await soleDepartment(ctx).core.getFieldPolicy();
-    switch (res.kind) {
-      case 'ok':
-        await resumeDelivery(db, soleDepartment(ctx).id);
-        ctx.metrics.set(METRICS.paused, 0);
-        req.log.info('delivery resumed by an operator');
-        return stateView();
-      case 'auth':
-        throw new ApiError(
-          409,
-          'core_auth_failed',
-          `Core still refuses the API key (HTTP ${res.httpStatus}). Delivery stays paused. Fix the key, then resume.`,
-        );
-      case 'retryable':
-        throw new ApiError(
-          503,
-          'core_unreachable',
-          'Core could not be reached to check the API key. Delivery stays paused. Try again shortly.',
-        );
-      default:
-        throw new ApiError(
-          502,
-          'core_unexpected_answer',
-          'Core gave an unexpected answer to the key check. Delivery stays paused.',
-        );
-    }
-  });
+  app.post(
+    '/admin/v1/departments/:id/resume',
+    { schema: { params: DepartmentParams, response: { 200: StateBody } } },
+    async (req) => {
+      const department = departmentOf(req.params.id);
+      const s = await getDepartmentState(db, department.id);
+      if (!isPaused(s)) return stateView(department);
+      // PRD §8.4: the department's own key is checked against its own Core first.
+      const res = await department.core.getFieldPolicy();
+      switch (res.kind) {
+        case 'ok':
+          await resumeDelivery(db, department.id);
+          ctx.metrics.set(METRICS.paused, (await anyPaused(ctx)) ? 1 : 0);
+          req.log.info({ department: department.id }, 'delivery resumed by an operator');
+          return stateView(department);
+        case 'auth':
+          throw new ApiError(
+            409,
+            'core_auth_failed',
+            `Core still refuses the department's API key (HTTP ${res.httpStatus}). Delivery stays paused. Fix the key, then resume.`,
+          );
+        case 'retryable':
+          throw new ApiError(
+            503,
+            'core_unreachable',
+            "The department's Core could not be reached to check the API key. Delivery stays paused. Try again shortly.",
+          );
+        default:
+          throw new ApiError(
+            502,
+            'core_unexpected_answer',
+            "The department's Core gave an unexpected answer to the key check. Delivery stays paused.",
+          );
+      }
+    },
+  );
 
   app.get(
     '/admin/v1/submissions/:reference',

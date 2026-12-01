@@ -210,11 +210,15 @@ There is no `nature`, `phone`, `name` or `details` field. Any of them is an unkn
   `location_invalid`. A malformed location object fails request validation.
 - **Demo SOS** may supply an address by itself. An unusable fix is dropped if there is a usable
   address. A demo request missing both fields returns 400 `address_required`.
-- A fix inside active coverage goes to that department. Otherwise, the relay chooses the nearest
-  active department within both the fix's accuracy and the department's allowed margin. If no
+- A fix inside an active or paused department's coverage goes to that department. Otherwise, the
+  relay chooses the nearest such department within both the fix's accuracy and the department's allowed margin. If no
   department qualifies, the relay returns 422 `out_of_coverage`.
-- An active department can still be unavailable if its Core configuration is unverified or unhealthy.
-  This returns 503 `unavailable`. A paused or inactive department is excluded from coverage.
+- The routed department can be unavailable: paused (for example its Core refused the relay's key),
+  or its Core configuration is unverified or unhealthy. This returns 503 `unavailable`. A paused
+  department still owns its area, so its callers get 503, not `out_of_coverage`, and are never
+  routed to a neighbour. Only an inactive department is excluded from coverage.
+- The burst breaker (30 SOS per 10 minutes by default) counts per department: when it trips, that
+  department's new SOS get 503 `intake_busy`, and other departments are not affected.
 
 **Order of checks** (first failure wins)
 

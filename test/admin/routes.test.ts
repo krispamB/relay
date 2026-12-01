@@ -3,6 +3,7 @@ import { buildAdminApp } from '../../src/admin/app.js';
 import { DAY } from '../../src/clock.js';
 import type { CoreClient } from '../../src/core/types.js';
 import { phoneHash } from '../../src/crypto.js';
+import { DepartmentRegistry } from '../../src/departments/registry.js';
 import { getDepartmentState, pauseDelivery } from '../../src/departments/state.js';
 import { createPromMetrics } from '../../src/metrics/prom.js';
 import { METRICS } from '../../src/metrics.js';
@@ -23,6 +24,8 @@ import {
 beforeEach(() => resetDb());
 afterAll(() => closeTestDb());
 
+const PAUSE = `/admin/v1/departments/${TEST_DEPARTMENT_ID}/pause`;
+const RESUME = `/admin/v1/departments/${TEST_DEPARTMENT_ID}/resume`;
 const AUTH = { authorization: `Bearer ${testConfig().adminToken}` };
 const PHONE = '+2348012345678';
 
@@ -49,8 +52,8 @@ function coreWith(result: Awaited<ReturnType<CoreClient['getFieldPolicy']>>): Co
 describe('admin auth', () => {
   const routes: Array<['GET' | 'POST' | 'DELETE', string]> = [
     ['GET', '/admin/v1/health'],
-    ['POST', '/admin/v1/delivery/pause'],
-    ['POST', '/admin/v1/delivery/resume'],
+    ['POST', `/admin/v1/departments/${TEST_DEPARTMENT_ID}/pause`],
+    ['POST', `/admin/v1/departments/${TEST_DEPARTMENT_ID}/resume`],
     ['GET', '/admin/v1/submissions/SOS-AAAA'],
     ['GET', '/admin/v1/blocks'],
     ['POST', '/admin/v1/blocks'],
@@ -126,22 +129,27 @@ describe('pause and resume', () => {
   it('pauses by hand, with and without a reason', async () => {
     const metrics = createPromMetrics();
     const { ctx, call } = await setup({ metrics });
-    const res = await call('POST', '/admin/v1/delivery/pause', { reason: 'maintenance' });
+    const res = await call('POST', PAUSE, { reason: 'maintenance' });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({ paused: true, pausedReason: 'Paused by an operator: maintenance' });
+    expect(res.json()).toMatchObject({
+      department: TEST_DEPARTMENT_ID,
+      lifecycle: 'paused',
+      paused: true,
+      pausedReason: 'Paused by an operator: maintenance',
+    });
     expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).lifecycle).toBe('paused');
     expect(ctx.alerts.codes()).toEqual(['delivery_paused']);
     expect(await metrics.render()).toContain('sos_delivery_paused 1');
     // second call, no body at all: already paused, no second alert
-    const again = await call('POST', '/admin/v1/delivery/pause');
+    const again = await call('POST', PAUSE);
     expect(again.statusCode).toBe(200);
     expect(ctx.alerts.codes()).toEqual(['delivery_paused']);
   });
 
   it('pauses with no body and refuses a bad reason', async () => {
     const { ctx, call } = await setup();
-    expect((await call('POST', '/admin/v1/delivery/pause', { reason: 5 })).statusCode).toBe(400);
-    const res = await call('POST', '/admin/v1/delivery/pause');
+    expect((await call('POST', PAUSE, { reason: 5 })).statusCode).toBe(400);
+    const res = await call('POST', PAUSE);
     expect(res.statusCode).toBe(200);
     expect(res.json().pausedReason).toBe('Paused by an operator');
     expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).lifecycle).toBe('paused');
@@ -151,9 +159,15 @@ describe('pause and resume', () => {
     const core = coreWith({ kind: 'ok', data: { requiredKeys: [] } });
     const { ctx, call } = await setup({ core });
     await pauseDelivery(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), 'x');
-    const res = await call('POST', '/admin/v1/delivery/resume');
+    const res = await call('POST', RESUME);
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ paused: false, pausedReason: null, pausedAt: null });
+    expect(res.json()).toEqual({
+      department: TEST_DEPARTMENT_ID,
+      lifecycle: 'active',
+      paused: false,
+      pausedReason: null,
+      pausedAt: null,
+    });
     expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).lifecycle).toBe('active');
   });
 
@@ -161,7 +175,7 @@ describe('pause and resume', () => {
     const core = coreWith({ kind: 'auth', httpStatus: 401 });
     const { ctx, call } = await setup({ core });
     await pauseDelivery(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), 'x');
-    const res = await call('POST', '/admin/v1/delivery/resume');
+    const res = await call('POST', RESUME);
     expect(res.statusCode).toBe(409);
     expect(res.json().error.code).toBe('core_auth_failed');
     expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).lifecycle).toBe('paused');
@@ -171,16 +185,65 @@ describe('pause and resume', () => {
     const core = coreWith({ kind: 'retryable', reason: 'timeout' });
     const { ctx, call } = await setup({ core });
     await pauseDelivery(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), 'x');
-    const res = await call('POST', '/admin/v1/delivery/resume');
+    const res = await call('POST', RESUME);
     expect(res.statusCode).toBe(503);
     expect(res.json().error.code).toBe('core_unreachable');
     expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).lifecycle).toBe('paused');
   });
 
+  it('acts on one department only, checking that department’s own key', async () => {
+    const aCore = coreWith({ kind: 'auth', httpStatus: 401 });
+    const bCore = coreWith({ kind: 'ok', data: { requiredKeys: [] } });
+    const departments = new DepartmentRegistry([
+      { id: TEST_DEPARTMENT_ID, definition: testDefinition(), core: aCore },
+      { id: 'dept-b', definition: testDefinition({ id: 'dept-b' }), core: bCore },
+    ]);
+    const { ctx, call } = await setup({ departments });
+    await ctx.db
+      .insertInto('department_state')
+      .values({ department_id: 'dept-b', lifecycle: 'active' })
+      .execute();
+
+    expect((await call('POST', '/admin/v1/departments/dept-b/pause')).json()).toMatchObject({
+      department: 'dept-b',
+      paused: true,
+    });
+    expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).lifecycle).toBe('active');
+    expect(ctx.alerts.alerts[0]?.message).toContain('dept-b');
+
+    await call('POST', PAUSE);
+    // A's key still fails: A stays paused. B's key is fine: B resumes. Neither touches the other.
+    expect((await call('POST', RESUME)).statusCode).toBe(409);
+    expect((await call('POST', '/admin/v1/departments/dept-b/resume')).statusCode).toBe(200);
+    expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).lifecycle).toBe('paused');
+    expect((await getDepartmentState(ctx.db, 'dept-b')).lifecycle).toBe('active');
+    expect([aCore.n, bCore.n]).toEqual([1, 1]);
+  });
+
+  it('answers 404 for an unknown department, and for the old global endpoints', async () => {
+    const { call } = await setup();
+    for (const url of [
+      '/admin/v1/departments/nowhere/pause',
+      '/admin/v1/departments/nowhere/resume',
+      '/admin/v1/delivery/pause',
+      '/admin/v1/delivery/resume',
+    ]) {
+      expect((await call('POST', url)).statusCode).toBe(404);
+    }
+  });
+
+  it('refuses to pause an inactive department', async () => {
+    const { ctx, call } = await setup();
+    await setTestDepartmentState(ctx.db, { lifecycle: 'inactive' });
+    const res = await call('POST', PAUSE);
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.code).toBe('department_inactive');
+  });
+
   it('resuming when not paused is a harmless 200 that does not call Core', async () => {
     const core = coreWith({ kind: 'auth', httpStatus: 401 });
     const { call } = await setup({ core });
-    const res = await call('POST', '/admin/v1/delivery/resume');
+    const res = await call('POST', RESUME);
     expect(res.statusCode).toBe(200);
     expect(res.json().paused).toBe(false);
     expect(core.n).toBe(0);

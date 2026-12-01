@@ -24,13 +24,16 @@ export async function pauseForAuth(
   departmentId = soleDepartment(ctx).id,
 ): Promise<void> {
   const flipped = await pauseDelivery(ctx.db, departmentId, ctx.clock.now(), reason);
-  ctx.log.error({ reason, flipped }, 'Core refused the API key; delivery paused');
+  ctx.log.error(
+    { department: departmentId, reason, flipped },
+    'Core refused the API key; delivery to the department paused',
+  );
   if (flipped) {
     ctx.metrics.set(METRICS.paused, 1);
     await ctx.alerts.raise({
       severity: 'critical',
       code: ALERT_CODES.deliveryPaused,
-      message: `SOS delivery paused: ${reason}`,
+      message: `SOS delivery to department ${departmentId} paused: ${reason}`,
     });
   }
 }

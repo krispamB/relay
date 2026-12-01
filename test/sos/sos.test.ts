@@ -191,10 +191,10 @@ describe('responses (PRD §7.4, app PRD §7.1)', () => {
       expect(status.statusCode).toBe(200);
       expect(status.json().status).toBe('failed');
 
-      // Once the department is paused, it is no longer an active owner of the fix.
+      // The paused department still owns the fix: a new SOS gets 503 and nothing is saved.
       const next = await d.send();
-      expect(next.status).toBe(422);
-      expect(next.body.error.code).toBe('out_of_coverage');
+      expect(next.status).toBe(503);
+      expect(next.body.error.code).toBe('unavailable');
       expect(next.body.receiptId).toBeUndefined();
 
       // Once resumed, a new SOS goes through, and the refused one is never sent.
