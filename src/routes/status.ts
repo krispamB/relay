@@ -55,7 +55,14 @@ export async function statusRoutes(app: PublicApp, ctx: AppContext): Promise<voi
       if (!receiptIdRe.test(receiptId)) throw errors.notFound();
 
       // One read for existence and ownership: another user's SOS is not found.
-      const snapshot = await readSnapshot(ctx.db, receiptId, caller.userId, ctx.clock.now());
+      const snapshot = await readSnapshot(
+        ctx.db,
+        receiptId,
+        caller.userId,
+        ctx.clock.now(),
+        ctx.departments,
+        ctx.intakes,
+      );
       if (!snapshot) throw errors.notFound();
 
       // Only the owner reaches the limiter, so a stranger cannot use up someone else's allowance.

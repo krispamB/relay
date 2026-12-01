@@ -48,7 +48,7 @@ async function version(ctx: Ctx, id: string): Promise<number> {
 
 async function snapshot(ctx: Ctx, id: string) {
   const { user_id } = await getSubmission(ctx.db, id);
-  const snap = await readSnapshot(ctx.db, id, user_id, ctx.clock.now());
+  const snap = await readSnapshot(ctx.db, id, user_id, ctx.clock.now(), ctx.departments, ctx.intakes);
   if (!snap) throw new Error('no snapshot');
   return snap;
 }

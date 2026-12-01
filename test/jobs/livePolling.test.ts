@@ -306,7 +306,14 @@ describe('unit poll step (plan §5.1, D11, D12)', () => {
       expect(dump).not.toContain(absent);
     }
 
-    const snap = await readSnapshot(ctx.db, sos.id, sos.userId, ctx.clock.now());
+    const snap = await readSnapshot(
+      ctx.db,
+      sos.id,
+      sos.userId,
+      ctx.clock.now(),
+      ctx.departments,
+      ctx.intakes,
+    );
     expect(snap?.units).toEqual([
       {
         key: rows[0]!.unit_key,
