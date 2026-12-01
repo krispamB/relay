@@ -14,6 +14,8 @@ Full design context: [`docs/live-sos-plan.md`](live-sos-plan.md).
 
 1. **Sign up or sign in** (`POST /v1/auth/signup` or `POST /v1/auth/signin`) — store the session;
    use the **access token** on every SOS and live call. Details: [`docs/auth-contract.md`](auth-contract.md).
+   On every app open, also refresh the **coverage bundle** with `GET /v1/coverage`
+   ([§4.5](#45-get-v1coverage)). Never make an SOS wait for it.
 2. **For demo and legacy clients**, use `GET /v1/intake/:intakeCode` to look up the intake by code.
 3. **One tap:** **`POST /v1/sos`** with `Authorization: Bearer <accessToken>`, body
    `{ "location", "address?" }` for a real SOS. Start recording at the same moment.
@@ -41,6 +43,7 @@ Three companion files:
    - [`POST /v1/sos`](#42-post-v1sos)
    - [`GET /v1/sos/:receiptId/status`](#43-get-v1sosreceiptidstatus)
    - [`POST /v1/sos/:receiptId/recording`](#44-post-v1sosreceiptidrecording)
+   - [`GET /v1/coverage`](#45-get-v1coverage)
 5. [Live status: `GET /v1/live` (WebSocket)](#5-live-status-get-v1live-websocket)
 6. [The idempotency key, retries and the outbox](#6-the-idempotency-key-retries-and-the-outbox)
 7. [OpenAPI document](#7-openapi-document)
@@ -64,6 +67,9 @@ Three companion files:
 - **A location older than 10 minutes is refused.** Retries from the outbox must refresh it
   ([§6.3](#63-location-on-retry)).
 - **A 422 `out_of_coverage` response supplies `fallbackPhone`** for the call button.
+- **The coverage check on the phone is advisory.** It never needs the network, never sends the
+  caller's location, and with a bundle older than about 24 h it never blocks a send. The relay's
+  answer to the SOS is final ([§4.5](#45-get-v1coverage)).
 - **On the live socket, ignore snapshots with an older `version`.** Replace local state with each
   newer snapshot.
 
@@ -377,6 +383,90 @@ attempts run out, or the SOS leaves the 24 h window with the recording still pen
 dropped recording still counts toward `RECORDINGS_PER_SOS`.
 
 **Format (app production target):** AAC in `.m4a`, mono, 16 kHz, 32 kbps, max 60 s (~240 KB/min).
+
+---
+
+### 4.5 `GET /v1/coverage`
+
+The **coverage bundle**: the areas where the relay can take an SOS, with each department's name and
+number. The app checks the caller's position against it **on the phone**. No authentication, no
+parameters. The caller's location never leaves the phone until an SOS.
+
+**When:** on every app open, in the background. Keep the latest bundle and its `ETag` on the device so
+the check works offline.
+
+**Headers**
+
+| Header | Required | Value |
+|---|---|---|
+| `If-None-Match` | no | The `ETag` of the bundle the app holds, quotes included. |
+
+**Responses**
+
+| HTTP | Body | What the app does |
+|---|---|---|
+| 200 | The bundle (below) | Replace the stored bundle and `ETag`. Note the time. |
+| 304 | none | The stored bundle is current. Note the time. |
+| 429, 500, timeout, no network | error or none | Keep the stored bundle and do not note the time. Try again at the next open. |
+
+Every 200 and 304 carries `ETag: "<version>"` and `Cache-Control: public, max-age=300`, so a change
+can take up to 5 minutes to reach the app through a cache.
+
+```json
+{
+  "version": "9f2c…",
+  "generatedAt": "2026-12-01T09:00:00.000Z",
+  "fallbackPhone": "112",
+  "departments": [
+    {
+      "id": "bayelsa",
+      "displayName": "Bayelsa 911",
+      "emergencyPhone": "+15555550100",
+      "geometry": {
+        "type": "MultiPolygon",
+        "coordinates": [[[[6.1, 4.8], [6.4, 4.8], [6.4, 5.1], [6.1, 4.8]]]]
+      }
+    }
+  ]
+}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `version` | string | Content hash. It changes when anything but `generatedAt` changes. Compare it for equality only. |
+| `generatedAt` | date-time | When the relay built this bundle. **Not the bundle's age** (see below): an unchanged bundle can be days old by this field. It can differ between two answers with the same `version`. |
+| `fallbackPhone` | string | The number for the "Call" button outside every covered area. |
+| `departments` | array | The **active** departments, ordered by `id`. May be empty. |
+| `departments[].id` | string | Stable id. Never send it with an SOS: the relay picks the department. |
+| `departments[].displayName` | string | Name to show. |
+| `departments[].emergencyPhone` | string | The number for the "Call" button in this area. |
+| `departments[].geometry` | GeoJSON `MultiPolygon` | WGS 84, positions are `[longitude, latitude]`, at most 6 decimals. Simplified to about 150 m. Neighbouring areas keep a shared border. Inner rings are holes. |
+
+**The app's rules**
+
+- **Be generous.** Treat a position within about **1 km** of any covered area as covered. Prefer the
+  department whose area contains the position, else the nearest one.
+- **Outside that**, offer a call to `fallbackPhone`.
+- **Refetch on every app open**, with `If-None-Match`.
+- **Age** is the time since the app last received a 200 or a 304. A bundle older than about **24 h**
+  never blocks a send. Neither does having no bundle, or no position to check yet: send the SOS and
+  let the relay answer.
+- **The relay's answer is final.** The check is for the screen before the tap and for offline use.
+  Handle 422 and 503 from `POST /v1/sos` whatever the bundle said.
+
+**Paused departments are not in the bundle.** A department the relay has paused (for example while
+its dispatch system refuses the relay) disappears from the bundle and returns when it is resumed, so
+the local check treats its area as not covered. The area still belongs to it: an SOS sent from there,
+for instance with an older bundle, gets **503** `unavailable`, not 422, and is never handed to a
+neighbour. On that 503, show the call button with the `emergencyPhone` of an older stored bundle if
+the app still has the area, else `fallbackPhone`. A department that has not been activated yet is
+not in the bundle either; routing ignores its area, so an SOS from there gets 422 unless an
+active neighbour is within the allowed margin.
+
+**Attribution.** The areas derive from GRID3 data (simplified by the relay), under CC BY 4.0. The app
+must show this text, for example on its About or map screen:
+
+> State boundaries: GRID3 NGA – Operational State Boundaries (GRID3, eHealth Africa), CC BY 4.0
 
 ---
 

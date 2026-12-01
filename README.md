@@ -132,6 +132,24 @@ counts per department. The legacy intake endpoint, `GET /admin/v1/health`, start
 and status and unit polling still serve the first definition in the file; per-department
 administration and pollers are tracked in issues #15 and #16.
 
+## Coverage bundle
+
+`GET /v1/coverage` (public, [PRD section 18.5](sos-relay-PRD.md#185-coverage-bundle-get-v1coverage))
+gives the app the active departments' names, emergency numbers and areas, plus `fallbackPhone`, so it
+can check coverage on the phone. The app's rules are in
+[`docs/app-api-contract.md`](docs/app-api-contract.md) §4.5.
+
+The areas of all defined departments are simplified together to about 150 m with
+`ST_CoverageSimplify`, which needs **PostGIS 3.4 or later built with GEOS 3.12 or later**.
+Coordinates are then rounded to six decimals. Neighbours keep one shared border only where their
+definitions use the same vertices along it; where they differ, the two simplified borders can drift
+apart by about the tolerance.
+
+`version` hashes the content and is the `ETag`; a matching `If-None-Match` gets a 304, and shared
+caches may keep an answer for 5 minutes. Each instance caches the built bundle and checks on every
+request which areas are synced and active, so a pause or resume through any instance shows at once.
+A paused department is left out of the bundle, although routing still answers 503 in its area.
+
 ## Local development (no Docker for the app)
 
 Node 22 and npm. Postgres is needed for the tests and to run the relay.
@@ -168,7 +186,7 @@ TEST_DATABASE_URL=postgres://user:pass@localhost:5432/relay_test npm test
 | One API key variable per department | Named by the definition's `apiKeyEnv` (for Bayelsa, `BAYELSA_CORE_API_KEY`). Must start with `rgk_`, 40 to 100 characters. The relay refuses to start without it. The old `RESGRID_*` variables are gone; if any is still set the relay logs a warning and ignores it. |
 | `MAX_MARGIN_M` | Default 2000 m, also capped by location accuracy. The definition's `maxMarginM` overrides it for that department. A value of 0 disables the margin. |
 | `CORE_HOST_MAX_IN_FLIGHT` | Default 4. Delivery calls in flight at once per Core host (base URL origin), across the departments sharing it. Each department makes one call at a time regardless. |
-| `FALLBACK_EMERGENCY_PHONE` | Default `112`. Returned as `fallbackPhone` on a 422 `out_of_coverage`. |
+| `FALLBACK_EMERGENCY_PHONE` | Default `112`. Returned as `fallbackPhone` on a 422 `out_of_coverage` and in the coverage bundle. |
 | `INTAKES_JSON` or `INTAKES_FILE` | The intakes (see `intakes.example.json`). `INTAKES_JSON` wins when both are set. |
 | `PHONE_HASH_SECRET`, `ADMIN_TOKEN` | At least 32 bytes each (`openssl rand -hex 32`). Changing the first orphans existing phone strikes and blocks. |
 | `AUTH_TOKEN_SECRET` | Required, at least 32 bytes (`openssl rand -hex 32`). Auth is always on: the SOS routes need the signed-in user's access token. It signs access tokens and derives refresh tokens and live unit keys: changing it signs every user out. |
@@ -187,7 +205,7 @@ Each Resgrid department the relay serves has a **definition in the repo** ([PRD 
 | Field | Notes |
 |---|---|
 | `id` | Stable slug, e.g. `bayelsa`. Stored with every SOS the department handles. |
-| `displayName`, `emergencyPhone` | Shown to callers (from a later release; the intake file still provides them today). |
+| `displayName`, `emergencyPhone` | Shown to callers in the coverage bundle and the live snapshot. The legacy intake endpoint still takes its own from the intake file. |
 | `coreBaseUrl` | The department's Core, without `/api/v4`. |
 | `apiKeyEnv` | Name of the env var holding the department's Core API key. The key is never in the repo. |
 | `apiKeyExpiresOn` | `YYYY-MM-DD`. Core has no endpoint to read a key's expiry, so the definition gives it; the relay warns at 30 and 7 days. |
