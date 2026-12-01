@@ -20,6 +20,7 @@ import {
   testDepartments,
   unusedCore,
 } from '../helpers/context.js';
+import { seedUser } from '../helpers/seed.js';
 
 beforeEach(() => resetDb());
 afterAll(() => closeTestDb());
@@ -59,6 +60,8 @@ describe('admin auth', () => {
     ['POST', '/admin/v1/blocks'],
     ['DELETE', '/admin/v1/blocks/blk_1'],
     ['POST', '/admin/v1/erasure'],
+    ['POST', '/admin/v1/users/some-user/demo'],
+    ['DELETE', '/admin/v1/users/some-user/demo'],
     ['GET', '/metrics'],
   ];
   it.each(routes)('%s %s needs the token', async (method, url) => {
@@ -442,6 +445,42 @@ describe('erasure', () => {
     const { call } = await setup();
     expect((await call('POST', '/admin/v1/erasure', { phone: 'abc' })).statusCode).toBe(400);
     expect((await call('POST', '/admin/v1/erasure', {})).statusCode).toBe(400);
+  });
+});
+
+describe('demo accounts', () => {
+  it('sets and clears the flag on one user, idempotently', async () => {
+    const { ctx, call } = await setup();
+    const { user } = await seedUser(ctx);
+    const other = await seedUser(ctx);
+    const flags = async () =>
+      new Map((await ctx.db.selectFrom('users').select(['id', 'demo']).execute()).map((u) => [u.id, u.demo]));
+    const url = `/admin/v1/users/${user.id}/demo`;
+
+    for (const _ of [1, 2]) {
+      const res = await call('POST', url);
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ userId: user.id, demo: true });
+    }
+    expect(await flags()).toEqual(
+      new Map([
+        [user.id, true],
+        [other.user.id, false],
+      ]),
+    );
+    for (const _ of [1, 2]) {
+      const res = await call('DELETE', url);
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({ userId: user.id, demo: false });
+    }
+    expect((await flags()).get(user.id)).toBe(false);
+  });
+
+  it.each(['POST', 'DELETE'] as const)('%s is a 404 for an unknown user', async (method) => {
+    const { call } = await setup();
+    const res = await call(method, '/admin/v1/users/no-such-user/demo');
+    expect(res.statusCode).toBe(404);
+    expect(res.json().error.code).toBe('not_found');
   });
 });
 

@@ -152,6 +152,8 @@ export interface UsersTable {
   password_hash: string;
   created_at: Timestamp;
   updated_at: Timestamp;
+  /** Operator-set (admin API): every SOS from this account goes to the demo intake (migration 011). */
+  demo: ColumnType<boolean, boolean | undefined, boolean>;
 }
 
 export interface TokenFamiliesTable {

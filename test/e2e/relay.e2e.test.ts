@@ -374,11 +374,25 @@ describe('demo intake', () => {
     const token = await signUp();
     const intake = await getIntake(DEMO_INTAKE_CODE);
     expect(intake.body.demo).toBe(true);
+    const headers = { authorization: `Bearer ${token}` };
+    const me = async () =>
+      (await appOf().inject({ method: 'GET', url: '/v1/me', headers })).json() as {
+        user: { id: string; demo: boolean };
+      };
+    const { user } = await me();
+    expect(user.demo).toBe(false);
 
-    const res = await postSos(appOf(), {
-      token,
-      body: sosBody(ctxOf(), { intakeCode: DEMO_INTAKE_CODE }),
+    const admin = await buildAdminApp(ctxOf());
+    const flagged = await admin.inject({
+      method: 'POST',
+      url: `/admin/v1/users/${user.id}/demo`,
+      headers: { authorization: `Bearer ${ctxOf().config.adminToken}` },
     });
+    await admin.close();
+    expect(flagged.statusCode).toBe(200);
+    expect((await me()).user.demo).toBe(true);
+
+    const res = await postSos(appOf(), { token, body: sosBody(ctxOf()) });
     expect(res.status).toBe(201);
     expect(res.body.status).toBe('received');
 

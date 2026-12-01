@@ -14,9 +14,10 @@ Full design context: [`docs/live-sos-plan.md`](live-sos-plan.md).
 
 1. **Sign up or sign in** (`POST /v1/auth/signup` or `POST /v1/auth/signin`) — store the session;
    use the **access token** on every SOS and live call. Details: [`docs/auth-contract.md`](auth-contract.md).
-2. **For demo and legacy clients**, use `GET /v1/intake/:intakeCode` to look up the intake by code.
+2. **Call `GET /v1/me`** and read `user.demo`. For a [demo account](#10-demo-accounts), skip the coverage
+   check and show the demo banner. Legacy clients may still use `GET /v1/intake/:intakeCode`.
 3. **One tap:** **`POST /v1/sos`** with `Authorization: Bearer <accessToken>`, body
-   `{ "location", "address?" }` for a real SOS. Start recording at the same moment.
+   `{ "location", "address?" }` (a demo account may send an address alone). Start recording at the same moment.
 4. **Keep the receipt** (`receiptId`, `reference`, `status`) — there is **no** `statusToken`.
 5. **Open `GET /v1/live`** (WebSocket): authenticate, **`subscribe`** with `receiptId`, send
    **`location`** and **`ping`** every 25 s; apply each `{type:"state"}` snapshot (§6.3).
@@ -46,7 +47,7 @@ Three companion files:
 7. [OpenAPI document](#7-openapi-document)
 8. [What each SOS status means](#8-what-each-sos-status-means)
 9. [Rate limits](#9-rate-limits)
-10. [The demo intake](#10-the-demo-intake)
+10. [Demo accounts](#10-demo-accounts)
 11. [What is deliberately not available](#11-what-is-deliberately-not-available)
 
 ---
@@ -64,6 +65,8 @@ Three companion files:
 - **A location older than 10 minutes is refused.** Retries from the outbox must refresh it
   ([§6.3](#63-location-on-retry)).
 - **A 422 `out_of_coverage` response supplies `fallbackPhone`** for the call button.
+- **When `GET /v1/me` says `demo: true`**, skip the coverage check and keep the banner
+  "DEMO — no help will come" on screen ([§10](#10-demo-accounts)).
 - **On the live socket, ignore snapshots with an older `version`.** Replace local state with each
   newer snapshot.
 
@@ -119,7 +122,7 @@ Error codes on the SOS HTTP routes:
 | 409 | `sos_already_open` | SOS: this user already has an open SOS. |
 | 409 | `recording_limit` | Recording: cap reached (`RECORDINGS_PER_SOS`, default 1). |
 | 409 | `sos_closed` | Recording: SOS is `closed` or `failed`. |
-| 410 | `intake_disabled` | The configured intake is switched off. On SOS, this applies to demo only. |
+| 410 | `intake_disabled` | The configured intake is switched off. On SOS, demo accounts only: the demo intake is switched off or not configured. |
 | 413 | `payload_too_large` | Body or recording too large. |
 | 415 | `invalid_request` | Unsupported `Content-Type` on JSON routes. |
 | 422 | `out_of_coverage` | SOS: no active department covers the fix or is within the allowed margin. |
@@ -163,8 +166,8 @@ Intake codes are 6 to 32 characters of `A-Z a-z 0-9 -`.
 | `natures` | array of `{ id: string, label: string }` | Display list. Not sent on SOS in the live flow. |
 | `requireVerifiedPhone` | boolean | Always `false` in the pilot ([§11](#11-what-is-deliberately-not-available)). |
 | `available` | boolean | `false` while the relay cannot deliver an SOS for this intake. |
-| `demo` | boolean | `true` for the demo intake ([§10](#10-the-demo-intake)). |
-| `required.location` | boolean | `true` for real SOS and `false` for demo. |
+| `demo` | boolean | `true` for the demo intake. It does not make an account a demo account ([§10](#10-demo-accounts)). |
+| `required.location` | boolean | `true` for the real intake and `false` for the demo intake. |
 | `required.address` | boolean | Always `false`: the relay fills in a placeholder when needed. |
 | `required.name` | boolean | Always `false`: name comes from the account. |
 
@@ -175,6 +178,7 @@ Intake codes are 6 to 32 characters of `A-Z a-z 0-9 -`.
 Sends an SOS in **one tap**. The relay chooses a department from the caller's location, saves the SOS,
 and tries to create a pending call for its dispatchers before answering. The SOS stays with that
 department for its lifetime. The relay takes the callback name and phone from the signed-in user's account.
+A [demo account](#10-demo-accounts)'s SOS is the exception: it has no department and is never sent to dispatch.
 
 **When:** when the caller presses Send (and starts recording at the same time), and for each retry
 from the outbox ([§6](#6-the-idempotency-key-retries-and-the-outbox)).
@@ -191,14 +195,14 @@ from the outbox ([§6](#6-the-idempotency-key-retries-and-the-outbox)).
 
 | Field | Type | Rules |
 |---|---|---|
-| `intakeCode` | string, 1 to 64 characters | Optional. Selects the configured demo intake. Legacy real intake codes are accepted and ignored. |
-| `location` | object | Required for real SOS. Optional for demo when an address is supplied. |
+| `intakeCode` | string, 1 to 64 characters | Optional. Accepted from old clients and **ignored**: no code selects demo mode or a department. |
+| `location` | object | Required, except from a demo account that supplies an address. |
 | `location.lat` | number | Required in `location`. Degrees, -90 to 90. |
 | `location.lon` | number | Required in `location`. Degrees, -180 to 180. |
 | `location.accuracyM` | number | Optional. Horizontal accuracy in metres. A missing or negative value gives a zero routing margin. |
 | `location.capturedAt` | date-time string | Required in `location`. **The fix's own timestamp**, not the time of sending. At most 10 minutes old when it reaches the relay, and not more than 30 seconds in the future. |
 | `location.source` | `"gps"`, `"network"` or `"last_known"` | Required in `location`. |
-| `address` | string | Optional dispatcher text, up to 500 characters. For demo only, an address can stand in for a missing or unusable location. |
+| `address` | string | Optional dispatcher text, up to 500 characters. From a demo account only, an address can stand in for a missing or unusable location. |
 
 There is no `nature`, `phone`, `name` or `details` field. Any of them is an unknown field → 400.
 
@@ -209,8 +213,9 @@ There is no `nature`, `phone`, `name` or `details` field. Any of them is an unkn
 - **Real SOS** needs a usable fix. A missing fix returns 400 `location_required`, even with an address.
   Out-of-range coordinates, `0,0`, or a fix outside the allowed time window return 400
   `location_invalid`. A malformed location object fails request validation.
-- **Demo SOS** may supply an address by itself. An unusable fix is dropped if there is a usable
-  address. A demo request missing both fields returns 400 `address_required`.
+- **A demo account** may supply an address by itself. An unusable fix is dropped if there is a usable
+  address. A request with neither returns 400 `address_required`. Its location is never routed, so
+  it never gets 422 `out_of_coverage`.
 - A fix inside an active or paused department's coverage goes to that department. Otherwise, the
   relay chooses the nearest such department within both the fix's accuracy and the department's allowed margin. If no
   department qualifies, the relay returns 422 `out_of_coverage`.
@@ -226,12 +231,12 @@ There is no `nature`, `phone`, `name` or `details` field. Any of them is an unkn
 1. Access token valid → else **401**.
 2. User not blocked → else **403**.
 3. Headers and body valid → else **400**.
-4. If the request selects demo, demo intake enabled → else **410**.
+4. Demo account: demo intake configured and enabled → else **410**.
 5. Same user and same `Idempotency-Key` seen before → **replay** of the current state.
 6. This user already has an open SOS of the same kind → **409**.
 7. Location freshness and required location → else **400**.
 8. Phone number from the account allowed → else **403**.
-9. Real SOS routes to active coverage → else **422** `out_of_coverage`.
+9. Real SOS routes to active or paused coverage → else **422** `out_of_coverage`.
 10. SOS limits → **429** or **503** `intake_busy`.
 11. Routed department able to deliver → else **503** `unavailable`.
 12. Saved, then one delivery attempt → **201**, **202** or **503**.
@@ -264,7 +269,7 @@ There is **no** `statusToken`. Status and live updates use the access token only
 ##### 409: an SOS from this user is already open
 
 A user may have one open SOS at a time (`queued`, `received` or `dispatched`), counted separately
-for real and demo intakes. The 409 carries that receipt next to the error.
+for real and demo SOS. The 409 carries that receipt next to the error.
 
 ##### 422: out of coverage
 
@@ -536,7 +541,7 @@ foreground).
 ### 6.3 Location on retry
 
 Refresh `location` before retrying a real SOS if the fix is more than 10 minutes old. Use the same
-key so any accepted SOS keeps its original receipt and department. Demo can retry with an address.
+key so any accepted SOS keeps its original receipt and department. A demo account can retry with an address.
 
 ---
 
@@ -583,11 +588,38 @@ The HTTP request gate applies before the SOS checks and refunds requests that re
 
 ---
 
-## 10. The demo intake
+## 10. Demo accounts
 
-Pass the configured demo `intakeCode` to try the flow with a location or an address. The relay
-answers `201 received` and simulates `dispatched` after 30 s and `closed` after 90 s by default.
-Demo submissions stay in the relay and have their own open-SOS rule and limits.
+A demo account lets someone, such as an app-store reviewer outside Nigeria, run the whole SOS flow
+without reaching any dispatcher. The relay's operator flags the account through the admin API. No
+public endpoint, request field or intake code sets the flag or enters demo mode.
+
+**How the app knows.** [`GET /v1/me`](auth-contract.md#44-get-v1me) returns `user.demo`. The user
+objects from sign-up and sign-in do not carry it.
+
+**The app's obligations**
+
+- Call `GET /v1/me` after sign-up and sign-in, at every start and on return to the foreground. Keep the
+  last `demo` value with the session, and clear it when the session ends.
+- While `demo` is `true`, **skip the coverage check**: let the account send an SOS from anywhere, with
+  or without a location.
+- While `demo` is `true`, show a **permanent banner, "DEMO — no help will come"**, on every screen,
+  the SOS and live-status screens included. It cannot be dismissed.
+
+**What the relay does with a demo account's SOS**
+
+| Topic | Behaviour |
+|---|---|
+| Routing | None, wherever the caller is. `intakeCode` is ignored. The SOS goes to the demo intake. |
+| Dispatch | Never sent. No dispatcher sees the SOS or its recording. |
+| Body | `location`, `address` or both ([§4.2](#42-post-v1sos)). |
+| Status | `201 received` at once, then `dispatched` after 30 s and `closed` after 90 s by default. Status, the live socket and the recording upload work as usual. |
+| Limits | Its own one-open-SOS rule and SOS limits, counted apart from real SOS. User and phone blocks still apply. |
+| Strikes | None. |
+| 410 `intake_disabled` | The demo intake is switched off or not configured. Nothing was saved. |
+
+The flag is read at each SOS. If the operator clears it, the account's next new SOS is a real one; a
+retry with an earlier `Idempotency-Key` still returns that earlier receipt.
 
 ---
 

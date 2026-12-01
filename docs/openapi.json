@@ -219,7 +219,7 @@
         "tags": [
           "sos"
         ],
-        "description": "The relay routes a real SOS by location. The name and callback number come from the account. Order of checks: access token (401), user block (403), headers and body (400), demo intake (410), replay (201/202), open SOS (409), usable location (400), phone block (403), coverage (422), rate limits (429, or 503 for the breaker), department availability (503), then persist and deliver. A 503 can also come after the SOS was saved, when Core refuses the relay's API key or delivery is paused before the inline attempt: the SOS is then marked failed, will never be delivered, and a replay of the same Idempotency-Key returns 201 `failed`.",
+        "description": "The relay routes a real SOS by location. The name and callback number come from the account. A demo account's SOS (`demo` on GET /v1/me) always goes to the demo intake: no routing, never sent to dispatch. Order of checks: access token (401), user block (403), headers and body (400), demo intake (410), replay (201/202), open SOS (409), usable location (400), phone block (403), coverage (422), rate limits (429, or 503 for the breaker), department availability (503), then persist and deliver. A 503 can also come after the SOS was saved, when Core refuses the relay's API key or delivery is paused before the inline attempt: the SOS is then marked failed, will never be delivered, and a replay of the same Idempotency-Key returns 201 `failed`.",
         "requestBody": {
           "required": true,
           "content": {
@@ -231,7 +231,7 @@
                   "intakeCode": {
                     "minLength": 1,
                     "maxLength": 64,
-                    "description": "Selects the configured demo intake only.",
+                    "description": "Accepted from old clients and ignored. The account alone decides whether an SOS is a demo.",
                     "type": "string"
                   },
                   "location": {
@@ -634,11 +634,11 @@
             }
           },
           "410": {
-            "description": "Demo intake disabled.",
+            "description": "Demo account only: the demo intake is switched off or not configured.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Demo intake disabled.",
+                  "description": "Demo account only: the demo intake is switched off or not configured.",
                   "type": "object",
                   "required": [
                     "error"
@@ -2735,7 +2735,8 @@
                         "fullName",
                         "phone",
                         "phoneVerified",
-                        "createdAt"
+                        "createdAt",
+                        "demo"
                       ],
                       "properties": {
                         "id": {
@@ -2757,6 +2758,10 @@
                         "createdAt": {
                           "format": "date-time",
                           "type": "string"
+                        },
+                        "demo": {
+                          "description": "Operator-set demo account: every SOS goes to the demo intake and no help comes. The app skips the coverage check and shows a permanent demo banner.",
+                          "type": "boolean"
                         }
                       }
                     }

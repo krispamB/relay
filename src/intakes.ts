@@ -19,8 +19,11 @@ export class IntakeConfigError extends Error {}
 
 export class Intakes {
   private readonly byCode: Map<string, Intake>;
+  /** The demo intake, where every demo account's SOS goes (PRD §6.3). */
+  readonly demo: Intake | undefined;
   constructor(public readonly all: Intake[]) {
     this.byCode = new Map(all.map((i) => [i.code, i]));
+    this.demo = all.find((i) => i.demo);
   }
   get(code: string): Intake | undefined {
     return this.byCode.get(code);

@@ -45,7 +45,7 @@ interface RequestState {
   /** Monotonic start, for the time budget and the latency histogram. */
   startedAt: number;
   caller?: Caller;
-  /** Set once the intake is known; demo requests stay out of operational metrics (PRD §6.3). */
+  /** Set once the caller is known; demo requests stay out of operational metrics (PRD §6.3). */
   demo: boolean;
 }
 
@@ -84,6 +84,7 @@ export async function sosRoutes(app: PublicApp, ctx: AppContext): Promise<void> 
         summary: 'Send an SOS',
         description:
           'The relay routes a real SOS by location. The name and callback number come from the account. ' +
+          "A demo account's SOS (`demo` on GET /v1/me) always goes to the demo intake: no routing, never sent to dispatch. " +
           'Order of checks: access token (401), user block (403), headers and body (400), demo intake (410), ' +
           'replay (201/202), open SOS (409), usable location (400), phone block (403), coverage (422), ' +
           'rate limits (429, or 503 for the breaker), department availability (503), then persist and deliver. ' +
@@ -100,6 +101,7 @@ export async function sosRoutes(app: PublicApp, ctx: AppContext): Promise<void> 
         const st = stateOf(req);
         // Step 1.
         const caller = await requireCaller(ctx, keys, req);
+        st.demo = caller.demo;
         // Step 2.
         if (await isBlocked(ctx.db, 'user', caller.userId, ctx.clock.now())) {
           req.log.info({ userId: caller.userId }, 'SOS refused: user blocked');
@@ -136,14 +138,15 @@ export async function sosRoutes(app: PublicApp, ctx: AppContext): Promise<void> 
     // onRequest always sets it or throws.
     if (!caller) throw new Error('SOS handler reached without a caller');
 
-    const requestedIntake = body.intakeCode === undefined ? undefined : ctx.intakes.get(body.intakeCode);
-    const demo = requestedIntake?.demo === true;
+    // The account alone selects demo mode; body.intakeCode is ignored (PRD §18.8).
+    const { demo } = caller;
 
     // Step 3 (the schema part already ran).
     const sos = validateStatic(body, demo);
 
-    if (demo && !requestedIntake.enabled) throw errors.gone();
-    st.demo = demo;
+    // Step 5. Without a usable demo intake a demo SOS is refused, never routed.
+    const demoIntake = demo ? ctx.intakes.demo : undefined;
+    if (demo && !demoIntake?.enabled) throw errors.gone();
 
     // Step 6: a replay sends nothing and answers with the current state.
     const prior = await findByIdempotencyKey(ctx.db, caller.userId, idempotencyKey);
@@ -163,16 +166,15 @@ export async function sosRoutes(app: PublicApp, ctx: AppContext): Promise<void> 
     }
 
     // Steps 9, 10, 11 (with 6 and 7 repeated under the intake lock).
-    // The legacy real code preserves the existing breaker bucket across upgrades. The caller's
-    // code selects only demo mode.
+    // The legacy real code preserves the existing breaker bucket across upgrades.
     const outcome = await persistSubmission(ctx, {
       userId: caller.userId,
       phone: caller.phone,
       phoneHash: ph,
       idempotencyKey,
-      intake: demo
-        ? { code: requestedIntake.code, demo }
-        : { code: ctx.intakes.all.find((i) => !i.demo)?.code ?? 'real', demo, routing },
+      intake: demoIntake
+        ? { code: demoIntake.code, demo: true }
+        : { code: ctx.intakes.all.find((i) => !i.demo)?.code ?? 'real', demo: false, routing },
       content,
       natureLabel: ctx.config.sosNatureText,
       ip: clientIp(req, ctx.config.clientIpHeader),

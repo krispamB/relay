@@ -16,6 +16,7 @@ import {
   setTestDepartmentState,
   TEST_DEPARTMENT_ID,
   TEST_INTAKE_CODE,
+  testIntakes,
   unusedCore,
 } from '../helpers/context.js';
 import {
@@ -261,9 +262,9 @@ describe('responses (PRD §7.4, app PRD §7.1)', () => {
 
   it('a demo SOS is still accepted and received while paused', async () => {
     h = await harness({ core: unusedCore() });
-    const d = await caller(h);
+    const d = await caller(h, { demo: true });
     await pauseDelivery(h.ctx.db, TEST_DEPARTMENT_ID, h.ctx.clock.now(), 'test');
-    const res = await d.send({ intakeCode: DEMO_INTAKE_CODE });
+    const res = await d.send();
     expect(res.status).toBe(201);
     expect(res.body.status).toBe('received');
   });
@@ -379,7 +380,7 @@ describe('responses (PRD §7.4, app PRD §7.1)', () => {
 
   it('accepts an address-only demo SOS', async () => {
     h = await harness({ core: unusedCore() });
-    const d = await caller(h);
+    const d = await caller(h, { demo: true });
     const res = await postSos(h.app, {
       token: d.token(),
       body: { intakeCode: DEMO_INTAKE_CODE, address: ADDRESS },
@@ -400,8 +401,8 @@ describe('responses (PRD §7.4, app PRD §7.1)', () => {
         enabled: false,
       },
     ]);
-    const d = await caller(h);
-    const gone = await d.send({ intakeCode: DEMO_INTAKE_CODE });
+    const d = await caller(h, { demo: true });
+    const gone = await d.send();
     expect(gone.status).toBe(410);
     expect(gone.body.error.code).toBe('intake_disabled');
   });
@@ -525,16 +526,17 @@ describe('the order of checks (PRD §7.4)', () => {
     expect(res.status).toBe(403);
   });
 
-  it('3 before 5: an invalid body is a 400 even for an unknown intake', async () => {
+  it('3 before 5: an invalid body is a 400 even when the demo intake is not configured', async () => {
     h = await harness();
-    expect((await (await caller(h)).send({ intakeCode: 'NO-SUCH-INTAKE', nature: 'fire' })).status).toBe(400);
+    h.ctx.intakes = parseIntakes([testIntakes().get(TEST_INTAKE_CODE)]);
+    expect((await (await caller(h, { demo: true })).send({ nature: 'fire' })).status).toBe(400);
   });
 
   it('5 before 6: a replay to a demo intake that has since been disabled gets 410', async () => {
     h = await harness({ core: scriptedCore(ok()) });
-    const d = await caller(h);
+    const d = await caller(h, { demo: true });
     const key = randomUUID();
-    expect((await d.send({ intakeCode: DEMO_INTAKE_CODE }, { key })).status).toBe(201);
+    expect((await d.send({}, { key })).status).toBe(201);
     h.ctx.intakes = parseIntakes([
       {
         code: DEMO_INTAKE_CODE,
@@ -545,7 +547,7 @@ describe('the order of checks (PRD §7.4)', () => {
         enabled: false,
       },
     ]);
-    expect((await d.send({ intakeCode: DEMO_INTAKE_CODE }, { key })).status).toBe(410);
+    expect((await d.send({}, { key })).status).toBe(410);
   });
 
   it('6 before 7: a replay of the open submission is a replay, not a 409', async () => {
@@ -612,8 +614,8 @@ describe('demo intake (PRD §6.3)', () => {
   it('works while delivery is paused and never touches Core', async () => {
     h = await harness({ core: unusedCore(), healthy: false });
     await pauseDelivery(h.ctx.db, TEST_DEPARTMENT_ID, h.ctx.clock.now(), 'test');
-    const d = await caller(h);
-    const res = await d.send({ intakeCode: DEMO_INTAKE_CODE });
+    const d = await caller(h, { demo: true });
+    const res = await d.send();
     expect(res.status).toBe(201);
     expect(res.body.status).toBe('received');
     const row = await getSubmission(h.ctx.db, res.body.receiptId);

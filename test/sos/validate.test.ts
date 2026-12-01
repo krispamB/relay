@@ -15,7 +15,7 @@ import {
   validateStatic,
 } from '../../src/sos/validate.js';
 import { getSubmission, ok, scriptedCore } from '../delivery/fixtures.js';
-import { closeTestDb, DEMO_INTAKE_CODE, resetDb } from '../helpers/context.js';
+import { closeTestDb, resetDb } from '../helpers/context.js';
 import { ADDRESS, caller, type Harness, harness, isoAgo, LAT, LON, postSos } from './helpers.js';
 
 const NOW = new Date('2026-11-17T12:00:00.000Z');
@@ -177,9 +177,13 @@ describe('validation through the API (PRD §7.4)', () => {
   });
   afterAll(() => closeTestDb());
 
-  async function send(overrides: Record<string, unknown>, opts: Parameters<typeof postSos>[1] = {}) {
+  async function send(
+    overrides: Record<string, unknown>,
+    opts: Parameters<typeof postSos>[1] = {},
+    account: Parameters<typeof caller>[1] = {},
+  ) {
     h ??= await harness({ core: scriptedCore(ok()) });
-    const d = await caller(h);
+    const d = await caller(h, account);
     return d.send(overrides, opts);
   }
 
@@ -228,11 +232,14 @@ describe('validation through the API (PRD §7.4)', () => {
 
   it('a demo SOS drops a stale location when an address is given', async () => {
     h = await harness({ core: scriptedCore(ok()) });
-    const res = await send({
-      intakeCode: DEMO_INTAKE_CODE,
-      address: ADDRESS,
-      location: { lat: LAT, lon: LON, capturedAt: isoAgo(h.ctx, 11 * MINUTE), source: 'gps' },
-    });
+    const res = await send(
+      {
+        address: ADDRESS,
+        location: { lat: LAT, lon: LON, capturedAt: isoAgo(h.ctx, 11 * MINUTE), source: 'gps' },
+      },
+      {},
+      { demo: true },
+    );
     expect(res.status).toBe(201);
     const row = await getSubmission(h.ctx.db, res.body.receiptId);
     expect(row).toMatchObject({ lat: null, lon: null, location_captured_at: null, address: ADDRESS });
