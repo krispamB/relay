@@ -105,7 +105,7 @@ curl -s "$MOCK/__control/files?callId=$CALL_ID" | jq
 
 Expected: step 3 returns HTTP 201 with `"status": "received"` and **no** `statusToken`; step 6 shows one call with `InitialState` 8; step 9 shows `"status": "dispatched"` and a snapshot with `"type": "state"`, `version`, and `recording.status`. A **user** may have one open SOS at a time (`queued`, `received` or `dispatched`), so a second step 3 with a new key returns 409 until the first is closed: dispatch then close it in step 7 with `{"state":1}` and wait for `"status": "closed"`, or sign up again with a new phone. `units` in the snapshot are filled only while the caller is **watching** (WebSocket subscribe and ping); over HTTP-only curl they stay empty even after step 8.
 
-If you configure a demo intake, pass its `intakeCode` in step 3: it answers `received` at once and never touches the mock Core, then moves to `dispatched` after 30 s and `closed` after 90 s.
+To try the demo flow, configure a demo intake and flag the user as a [demo account](#demo-accounts): their SOS answers `received` at once and never touches the mock Core, then moves to `dispatched` after 30 s and `closed` after 90 s.
 
 Stop with `docker compose down` (add `-v` to drop the database).
 
@@ -286,6 +286,24 @@ curl -s $A/metrics -H "$H"
 ```
 
 Resume returns 409 `core_auth_failed` if Core still refuses the key, and 503 `core_unreachable` if Core cannot be reached.
+
+### Demo accounts
+
+For app-store reviewers and production smoke tests ([PRD §18.8](sos-relay-PRD.md#188-demo-accounts)). Every SOS from a demo account goes to the demo intake, wherever the caller is: no routing, location optional, never sent to Core, its own limits, no strikes. `intakeCode` in a request never selects demo mode; only this flag does.
+
+1. Configure one intake with `"demo": true` in `INTAKES_FILE` or `INTAKES_JSON`, next to the real one. Without an enabled demo intake, a demo account's SOS is refused with 410.
+   ```json
+   { "code": "DEMO-SOS", "displayName": "Demo", "emergencyPhone": "112", "demo": true,
+     "natures": [{ "id": "other", "label": "Other" }] }
+   ```
+2. Sign the account up in the app as usual. Its user id is `user.id` in the sign-up, sign-in and `GET /v1/me` responses.
+3. Set the flag, and clear it when the account should send real SOS again. Both calls can be repeated, answer `{"userId", "demo"}`, and return 404 for an unknown user.
+   ```sh
+   curl -s -X POST $A/admin/v1/users/<user id>/demo -H "$H" | jq
+   curl -s -X DELETE $A/admin/v1/users/<user id>/demo -H "$H" | jq
+   ```
+
+**Never flag the account of someone who may need real help:** their SOS reaches nobody. An SOS already accepted keeps its kind when the flag changes.
 
 ### Alerts
 
