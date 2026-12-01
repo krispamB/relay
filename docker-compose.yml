@@ -17,7 +17,9 @@ x-relay-env: &relay-env
 
 services:
   postgres:
-    image: postgres:16
+    # Postgres 16 with PostGIS 3.5 (amd64 only; emulated on arm64). Same image as the tests.
+    image: postgis/postgis:16-3.5-alpine
+    platform: linux/amd64
     environment:
       POSTGRES_USER: relay
       POSTGRES_PASSWORD: relay
@@ -25,10 +27,11 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U relay -d relay"]
+      # Over TCP: during first-run init (loading PostGIS) a temporary server answers on the socket only.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U relay -d relay"]
       interval: 3s
       timeout: 3s
-      retries: 20
+      retries: 60
 
   mock-core:
     build: .
