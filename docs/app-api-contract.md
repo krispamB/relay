@@ -567,10 +567,12 @@ Relay → app: `{ "type": "state", … }` with:
 | `units[].key` | A stable opaque id for one unit (`u_` + 32 hex), the same on every snapshot, so the map can move one marker. It is not Core's unit id. |
 
 **Freshness.** While the app is subscribed (subscribe, then a ping every 25 s), the relay reads the
-call every 15 s and the units every `UNIT_POLL_INTERVAL_S` (default 10 s). When nobody has watched
-for 60 s it falls back to the slow schedule (15 s received, 60 s dispatched, 5 min closed) and stops
-reading units: the last units seen stay in the snapshot, each with its own `updatedAt`, until the SOS
-leaves `dispatched`. The HTTP status route reads the database only and does not count as watching.
+call from the handling department's Core every 15 s while the department is active. For a
+`dispatched` SOS it also reads units every `UNIT_POLL_INTERVAL_S` (default 10 s). When nobody has
+watched for 60 s it falls back to the slow schedule (15 s received, 60 s dispatched, 5 min closed)
+and stops reading units. The last units seen stay in the snapshot, each with its own `updatedAt`,
+until the SOS leaves `dispatched`. The HTTP status route reads the database only and does not
+count as watching.
 
 HTTP `GET /v1/sos/:receiptId/status` returns this same object, `"type": "state"` included.
 
