@@ -15,6 +15,8 @@ export interface LimitScope {
   phoneHash: string;
   ip: string;
   intakeCode: string;
+  /** The routed department of a real SOS; null for a demo one. */
+  departmentId: string | null;
   demo: boolean;
 }
 
@@ -28,11 +30,15 @@ interface Rule {
   rule: LimitRule;
   max: number;
   windowMs: number;
-  column: 'user_id' | 'phone_hash' | 'ip' | 'intake_code';
+  column: 'user_id' | 'phone_hash' | 'ip' | 'intake_code' | 'department_id';
   value: string;
 }
 
-/** The rules in the order they are checked: per-caller limits first, then the whole-intake breaker. */
+/**
+ * The rules in the order they are checked: per-caller limits first, then the burst breaker. The
+ * per-caller limits are shared across departments; the breaker is per department for a real SOS
+ * (PRD §18.7) and per intake for a demo one.
+ */
 export function sosRules(scope: LimitScope, limits: Limits): Rule[] {
   return [
     {
@@ -54,8 +60,9 @@ export function sosRules(scope: LimitScope, limits: Limits): Rule[] {
       rule: 'intake_breaker',
       max: limits.intakeBreakerCount,
       windowMs: limits.intakeBreakerWindowS * SECOND,
-      column: 'intake_code',
-      value: scope.intakeCode,
+      ...(scope.departmentId === null
+        ? { column: 'intake_code' as const, value: scope.intakeCode }
+        : { column: 'department_id' as const, value: scope.departmentId }),
     },
   ];
 }

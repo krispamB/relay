@@ -197,14 +197,17 @@ export async function sosRoutes(app: PublicApp, ctx: AppContext): Promise<void> 
             .raise({
               severity: 'critical',
               code: ALERT_CODES.intakeBreaker,
-              message: `Whole-intake breaker tripped: ${intakeBreakerCount} SOS in ${intakeBreakerWindowS} s; new SOS are refused with 503`,
+              message: `Burst breaker tripped for department ${outcome.departmentId}: ${intakeBreakerCount} SOS in ${intakeBreakerWindowS} s; its new SOS are refused with 503`,
             })
             .catch(() => {});
         }
         throw errors.unavailable(retryAfterSeconds, 'intake_busy');
       }
       case 'unavailable':
-        req.log.warn({ reason: outcome.reason }, 'SOS refused: intake unavailable');
+        req.log.warn(
+          { department: outcome.departmentId, reason: outcome.reason },
+          'SOS refused: department unavailable',
+        );
         throw errors.unavailable(UNAVAILABLE_RETRY_AFTER_S);
       case 'created':
         req.log.info(
@@ -275,6 +278,7 @@ export async function sosRoutes(app: PublicApp, ctx: AppContext): Promise<void> 
         return reply.code(httpStatusFor(status)).send(receiptFor(row, status));
       }
       case 'queued':
+      case 'busy': // Only a capped (worker) attempt is ever busy; listed for completeness.
       case 'not_attempted':
         await releaseHold(req, row);
         if (!st.demo) ctx.metrics.inc(METRICS.submissions, { outcome: 'queued' });
