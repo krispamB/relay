@@ -128,9 +128,9 @@ calls in flight per Core host across the departments sharing it. Both caps are a
 taken in the transaction that claims the submission, so they hold across relay instances. A slow
 or failing Core holds up only its own department. A 401/403 pauses only that department, pause and
 resume are per department (`/admin/v1/departments/:id/pause`, `/resume`), and the burst breaker
-counts per department. The legacy intake endpoint, `GET /admin/v1/health`, startup policy checks,
-and status and unit polling still serve the first definition in the file; per-department
-administration and pollers are tracked in issues #15 and #16.
+counts per department. Status and unit polling use each active department's Core. The 15 s
+`GetCall` floor is enforced per SOS across relay instances. The legacy intake endpoint,
+`GET /admin/v1/health` and startup policy checks still serve the first definition (issue #15).
 
 ## Local development (no Docker for the app)
 
@@ -178,7 +178,7 @@ TEST_DATABASE_URL=postgres://user:pass@localhost:5432/relay_test npm test
 | `CLIENT_IP_HEADER` | Header holding the caller's address. Unset locally. On Railway: `x-real-ip`. Wrong value means every caller shares one IP and the per-IP limits misfire. |
 | `ALERT_WEBHOOK_URL` | Where alerts go. Unset means alerts are only logged. |
 | `RUN_JOBS` | `false` runs the HTTP servers only (jobs elsewhere). |
-| `UNIT_POLL_INTERVAL_S` | Seconds between `GetAllUnitStatuses` calls (default 10, at least 1). The relay reads units only while a caller is watching a `dispatched` SOS; one call covers every SOS in the department. |
+| `UNIT_POLL_INTERVAL_S` | Seconds between `GetAllUnitStatuses` calls per department (default 10, at least 1). One call covers the department's watched, dispatched SOS. |
 
 ## Departments
 

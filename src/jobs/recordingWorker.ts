@@ -19,11 +19,10 @@ import type { CoreClient } from '../core/types.js';
 import type { Db } from '../db/index.js';
 import { isFinalStatus, type Recording } from '../db/types.js';
 import { nextAttemptAt } from '../delivery/backoff.js';
-import { isPaused } from '../departments/state.js';
 import { safeError } from '../errors.js';
 import { bumpLiveVersion } from '../live/version.js';
 import { METRICS } from '../metrics.js';
-import { pauseForAuth } from './coreRead.js';
+import { isDepartmentActive, pauseForAuth } from './coreRead.js';
 import type { Job } from './runner.js';
 
 export const RECORDING_INTERVAL_MS = 1000;
@@ -75,7 +74,6 @@ export async function runRecordingPass(ctx: AppContext): Promise<void> {
 type Decision =
   | { kind: 'skipped' }
   | { kind: 'waiting' }
-  | { kind: 'paused' }
   | { kind: 'attached'; ids: Ids; demo: boolean }
   | { kind: 'dropped'; ids: Ids; demo: boolean; reason: DropReason; httpStatus?: number }
   | { kind: 'retry'; ids: Ids; attempts: number; reason: string }
@@ -159,15 +157,10 @@ async function attachOne(ctx: AppContext, recordingId: string): Promise<void> {
       return { kind: 'waiting' };
     }
 
-    // PRD §8.4: while paused, no Core calls of any kind.
+    // PRD §8.4 and §18.6: only active departments may make Core calls.
     const department = sub.department_id === null ? undefined : ctx.departments.get(sub.department_id);
     if (!department) return { kind: 'skipped' };
-    const state = await trx
-      .selectFrom('department_state')
-      .select('lifecycle')
-      .where('department_id', '=', department.id)
-      .executeTakeFirstOrThrow();
-    if (isPaused(state)) return { kind: 'paused' };
+    if (!(await isDepartmentActive(trx, department.id))) return { kind: 'skipped' };
 
     let result: Awaited<ReturnType<CoreClient['saveCallFile']>>;
     try {
@@ -251,7 +244,6 @@ async function afterCommit(ctx: AppContext, decision: Decision): Promise<void> {
   switch (decision.kind) {
     case 'skipped':
     case 'waiting':
-    case 'paused':
       return;
     case 'attached':
       ctx.log.info({ ...decision.ids, demo: decision.demo }, 'recording attached');
@@ -304,7 +296,7 @@ async function afterCommit(ctx: AppContext, decision: Decision): Promise<void> {
         { ...decision.ids, httpStatus: decision.httpStatus },
         'Core refused the API key on SaveCallFile',
       );
-      await pauseForAuth(ctx, `Core returned ${decision.httpStatus} on SaveCallFile`, decision.departmentId);
+      await pauseForAuth(ctx, decision.departmentId, `Core returned ${decision.httpStatus} on SaveCallFile`);
       return;
   }
 }

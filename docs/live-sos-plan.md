@@ -169,11 +169,13 @@ and deletes `recordings` rows with their submission (cascade, 30 days). Audio by
 
 - `submissions.live_watch_until` is set to `now + 60 s` on subscribe and on every heartbeat.
 - While it is in the future, the poller schedules `GetCall` for that SOS every 15 s, whatever its
-  status. When it lapses, the next poll falls back to the normal interval.
-- **Unit poll.** A new step in the poller. When at least one watched SOS is `dispatched`, and
-  `relay_state.units_next_poll_at` has passed, claim the step (advisory lock, like the received
-  batch), call `GetAllUnitStatuses` once, and in one transaction per affected SOS replace its rows in
-  `submission_units` and bump `live_version` if anything changed.
+  status. When it lapses, the next poll falls back to the normal interval. The relay claims each
+  `GetCall` on the submission row to enforce the 15 s floor across instances.
+- Each active department polls its own Core, including a separate `GetPendingCalls` batch.
+- **Unit poll.** When an active department has a watched, dispatched SOS, atomically advance
+  its `department_state.units_next_poll_at` if due and call its `GetAllUnitStatuses` once. For
+  each affected SOS, replace its `submission_units` rows and bump `live_version` if anything
+  changed, in one transaction.
 - `submission_units`: `submission_id`, `unit_key` (HMAC of the Core unit id, so the app can keep a
   marker without learning the id), `unit_type`, `status_text`, `lat`, `lon`, `status_at`. Rows are
   deleted when the SOS leaves `dispatched`.

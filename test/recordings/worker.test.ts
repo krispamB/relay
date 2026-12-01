@@ -7,6 +7,7 @@ import { SECOND } from '../../src/clock.js';
 import { createCoreClient } from '../../src/core/client.js';
 import type { CoreClient } from '../../src/core/types.js';
 import { attemptDelivery } from '../../src/delivery/deliver.js';
+import { DepartmentRegistry } from '../../src/departments/registry.js';
 import { getDepartmentState, pauseDelivery, resumeDelivery } from '../../src/departments/state.js';
 import { newReceiptId } from '../../src/ids.js';
 import { buildJobs } from '../../src/jobs/index.js';
@@ -20,6 +21,7 @@ import {
   setTestCore,
   TEST_DEPARTMENT_ID,
   type TestContext,
+  testDefinition,
   unusedCore,
 } from '../helpers/context.js';
 import { seedUser } from '../helpers/seed.js';
@@ -89,6 +91,7 @@ async function seedSos(
     status?: 'queued' | 'received' | 'dispatched' | 'closed' | 'failed';
     demo?: boolean;
     callId?: string | null;
+    departmentId?: string;
   } = {},
 ): Promise<Seeded> {
   const seeded = await seedUser(ctx);
@@ -97,6 +100,7 @@ async function seedSos(
     status: opts.status ?? 'received',
     is_demo: opts.demo ?? false,
     core_call_id: opts.callId === undefined ? '48213' : opts.callId,
+    ...(opts.departmentId === undefined ? {} : { department_id: opts.departmentId }),
   });
   const row = await getSubmission(ctx.db, id);
   return { userId: seeded.user.id, token: seeded.token, id, reference: row.reference };
@@ -491,6 +495,40 @@ describe('recording worker', () => {
         expect((await recording(ctx, id)).status).toBe('attached');
       },
     );
+
+    it('attaches through the SOS’s active department while another department is inactive', async () => {
+      const inactiveCore = scriptedFiles(fileOk('wrong'));
+      const activeCore = scriptedFiles(fileOk('right'));
+      const otherId = 'other-dept';
+      const departments = new DepartmentRegistry([
+        { id: TEST_DEPARTMENT_ID, definition: testDefinition(), core: inactiveCore },
+        { id: otherId, definition: testDefinition({ id: otherId }), core: activeCore },
+      ]);
+      const ctx = createTestContext({ departments });
+      await ctx.db
+        .updateTable('department_state')
+        .set({ lifecycle: 'inactive' })
+        .where('department_id', '=', TEST_DEPARTMENT_ID)
+        .execute();
+      await ctx.db
+        .insertInto('department_state')
+        .values({ department_id: otherId, lifecycle: 'active' })
+        .execute();
+      const inactiveSos = await seedSos(ctx);
+      const activeSos = await seedSos(ctx, { departmentId: otherId });
+      const inactiveRecording = await seedRecording(ctx, inactiveSos.id);
+      const activeRecording = await seedRecording(ctx, activeSos.id);
+
+      await runRecordingPass(ctx);
+
+      expect(inactiveCore.calls).toHaveLength(0);
+      expect(activeCore.calls).toHaveLength(1);
+      expect(await recording(ctx, inactiveRecording)).toMatchObject({ status: 'pending', attempts: 0 });
+      expect(await recording(ctx, activeRecording)).toMatchObject({
+        status: 'attached',
+        core_file_id: 'right',
+      });
+    });
 
     it('still drops a closed SOS’s recording and attaches a demo one while delivery is paused', async () => {
       const { ctx } = metricsContext(); // no Core call may happen
