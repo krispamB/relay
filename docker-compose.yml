@@ -8,6 +8,7 @@ x-relay-env: &relay-env
   # The definitions in the image that point Bayelsa at the mock Core (departments.local.json).
   DEPARTMENTS_FILE: departments.local.json
   BAYELSA_CORE_API_KEY: rgk_local_development_key_not_a_real_secret_0001
+  ABUJA_CORE_API_KEY: rgk_local_development_key_not_a_real_secret_0001
   INTAKES_FILE: /app/intakes.json
   PHONE_HASH_SECRET: dev-only-phone-hash-secret-not-for-production-0001
   ADMIN_TOKEN: dev-only-admin-token-not-for-production-000000001
