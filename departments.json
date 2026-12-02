@@ -17,7 +17,7 @@
     "coreBaseUrl": "https://api.sentinel.deceema.com",
     "apiKeyEnv": "ABUJA_CORE_API_KEY",
     "apiKeyExpiresOn": "2030-01-01",
-    "callTypeName": "Public SOS",
+    "callTypeName": "SOS",
     "priorityId": 3,
     "geometry": { "grid3State": "FC" }
   }
