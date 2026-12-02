@@ -7,6 +7,7 @@ import {
   loadDepartmentsFile,
   parseDepartments,
 } from '../../src/departments/definitions.js';
+import { loadGrid3ReferenceLayer } from '../../src/departments/grid3.js';
 import { INITIAL_LIFECYCLE, syncDepartments as sync } from '../../src/departments/sync.js';
 import {
   closeTestDb,
@@ -411,15 +412,22 @@ describe('syncDepartments', () => {
   });
 });
 
+// Whatever departments the repo files define: they parse, sync against the real GRID3 layer
+// without overlapping, and each gets one valid geometry from the source it names.
 describe('the repo definitions', () => {
   it.each(['departments.json', 'departments.local.json'])('%s loads and syncs', async (file) => {
     const d = loadDepartmentsFile(file);
-    expect(d.map((x) => x.id)).toEqual(['bayelsa']);
-    expect(d[0]!.geometry).toEqual({ kind: 'grid3', state: 'BY' });
-    const res = await syncDepartments(testDb(), d, { BAYELSA_CORE_API_KEY: TEST_API_KEY });
+    expect(d.length).toBeGreaterThan(0);
+    const keys = Object.fromEntries(d.map((x) => [x.apiKeyEnv, TEST_API_KEY]));
+    const res = await syncDepartments(testDb(), d, keys, { referenceLayer: loadGrid3ReferenceLayer() });
     expect(res.repaired).toEqual([]);
-    expect(await geometries()).toMatchObject([
-      { department_id: 'bayelsa', source: 'grid3:state:BY', valid: true },
-    ]);
+    const expected = d
+      .map((x) => ({
+        department_id: x.id,
+        source: x.geometry.kind === 'grid3' ? `grid3:state:${x.geometry.state}` : 'custom',
+        valid: true,
+      }))
+      .sort((a, b) => a.department_id.localeCompare(b.department_id));
+    expect(await geometries()).toMatchObject(expected);
   });
 });
