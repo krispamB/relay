@@ -1,15 +1,20 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildPublicApp } from '../../src/app.js';
 import { DAY } from '../../src/clock.js';
+import { DepartmentRegistry } from '../../src/departments/registry.js';
+import { pauseDelivery } from '../../src/departments/state.js';
 import { parseIntakes } from '../../src/intakes.js';
-import { pauseDelivery } from '../../src/state.js';
 import {
   closeTestDb,
   createTestContext,
   DEMO_INTAKE_CODE,
   markHealthy,
   resetDb,
+  setTestDepartmentState,
+  TEST_DEPARTMENT_ID,
   TEST_INTAKE_CODE,
+  testDefinition,
+  unusedCore,
 } from '../helpers/context.js';
 
 beforeEach(() => resetDb());
@@ -39,7 +44,7 @@ describe('GET /v1/intake/:intakeCode', () => {
       requireVerifiedPhone: false,
       available: true,
       demo: false,
-      required: { location: false, address: false, name: false },
+      required: { location: true, address: false, name: false },
     });
   });
 
@@ -84,18 +89,14 @@ describe('GET /v1/intake/:intakeCode', () => {
   describe('available', () => {
     it('is false when paused, but the demo intake stays available', async () => {
       const { ctx, get } = await setup();
-      await pauseDelivery(ctx.db, ctx.clock.now(), 'test');
+      await pauseDelivery(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), 'test');
       expect((await get(TEST_INTAKE_CODE)).json().available).toBe(false);
       expect((await get(DEMO_INTAKE_CODE)).json().available).toBe(true);
     });
 
     it('is false when the check is unhealthy, but the demo intake stays available', async () => {
       const { ctx, get } = await setup();
-      await ctx.db
-        .updateTable('relay_state')
-        .set({ check_status: 'unhealthy' })
-        .where('id', '=', 1)
-        .execute();
+      await setTestDepartmentState(ctx.db, { check_status: 'unhealthy' });
       expect((await get(TEST_INTAKE_CODE)).json().available).toBe(false);
       expect((await get(DEMO_INTAKE_CODE)).json().available).toBe(true);
     });
@@ -109,6 +110,29 @@ describe('GET /v1/intake/:intakeCode', () => {
       expect((await get(DEMO_INTAKE_CODE)).json().available).toBe(true);
     });
 
+    it('is true while any department can take an SOS, false only when none can', async () => {
+      const departments = new DepartmentRegistry(
+        [TEST_DEPARTMENT_ID, 'dept-b'].map((id) => ({
+          id,
+          definition: testDefinition({ id }),
+          core: unusedCore(),
+        })),
+      );
+      const ctx = createTestContext({ departments });
+      await ctx.db
+        .insertInto('department_state')
+        .values({ department_id: 'dept-b', lifecycle: 'active' })
+        .execute();
+      await markHealthy(ctx, 'dept-b');
+      const app = await buildPublicApp(ctx);
+      const available = async () =>
+        (await app.inject({ method: 'GET', url: `/v1/intake/${TEST_INTAKE_CODE}` })).json().available;
+      // The first department has never been checked; the second can take an SOS.
+      expect(await available()).toBe(true);
+      await pauseDelivery(ctx.db, 'dept-b', ctx.clock.now(), 'test');
+      expect(await available()).toBe(false);
+    });
+
     it('is false when no check has ever passed', async () => {
       const ctx = createTestContext();
       const app = await buildPublicApp(ctx);
@@ -118,13 +142,13 @@ describe('GET /v1/intake/:intakeCode', () => {
   });
 
   describe('required', () => {
-    it('location follows relay_state; address and name stay false', async () => {
+    it('requires a location for real SOS regardless of Core field policy', async () => {
       const { ctx, get } = await setup();
-      await ctx.db
-        .updateTable('relay_state')
-        .set({ required_location: true, required_address: true, required_name: true })
-        .where('id', '=', 1)
-        .execute();
+      await setTestDepartmentState(ctx.db, {
+        required_location: true,
+        required_address: true,
+        required_name: true,
+      });
       expect((await get(TEST_INTAKE_CODE)).json().required).toEqual({
         location: true,
         address: false,
@@ -135,8 +159,8 @@ describe('GET /v1/intake/:intakeCode', () => {
         address: false,
         name: false,
       });
-      await ctx.db.updateTable('relay_state').set({ required_location: false }).where('id', '=', 1).execute();
-      expect((await get(TEST_INTAKE_CODE)).json().required.location).toBe(false);
+      await setTestDepartmentState(ctx.db, { required_location: false });
+      expect((await get(TEST_INTAKE_CODE)).json().required.location).toBe(true);
     });
   });
 });

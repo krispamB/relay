@@ -5,7 +5,13 @@ import type { Db } from '../../src/db/index.js';
 import type { NewSubmission } from '../../src/db/types.js';
 import { attemptDelivery } from '../../src/delivery/deliver.js';
 import { getSubmission } from '../delivery/fixtures.js';
-import { createTestContext, type TestContext } from '../helpers/context.js';
+import {
+  createTestContext,
+  setTestCore,
+  TEST_DEPARTMENT_ID,
+  type TestContext,
+  testDefinition,
+} from '../helpers/context.js';
 
 let seq = 0;
 
@@ -48,6 +54,7 @@ export async function insertSubmissionOn(
       user_id: userId,
       idempotency_key: `jobs-key-${n}`,
       intake_code: 'TEST-DEPT',
+      department_id: overrides.is_demo ? null : TEST_DEPARTMENT_ID,
       reference: `SOS-J${n}`,
       status: 'queued',
       nature_label: 'SOS – caller recording to follow',
@@ -69,12 +76,23 @@ export async function insertSubmissionOn(
   return id;
 }
 
-/** A test context whose Core client is the real HTTP client pointed at the mock. */
-export function mockContext(mock: RunningMockCore, config?: Config): TestContext {
+/**
+ * A test context whose Core client is the real HTTP client pointed at the mock. `definition`
+ * changes the test department's definition (call type, priority, key expiry).
+ */
+export function mockContext(
+  mock: RunningMockCore,
+  config?: Config,
+  definition: Record<string, unknown> = {},
+): TestContext {
   const ctx = createTestContext(config ? { config } : {});
-  ctx.core = createCoreClient(
-    { apiBase: mock.url, apiKey: DEFAULT_API_KEY },
-    { log: ctx.log, metrics: ctx.metrics, clock: ctx.clock },
+  setTestCore(
+    ctx,
+    createCoreClient(
+      { apiBase: mock.url, apiKey: DEFAULT_API_KEY },
+      { log: ctx.log, metrics: ctx.metrics, clock: ctx.clock },
+    ),
+    testDefinition({ coreBaseUrl: mock.url, ...definition }),
   );
   return ctx;
 }

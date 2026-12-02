@@ -66,21 +66,23 @@ describe('validateStatic (unit)', () => {
     ['0,0', { lat: 0, lon: 0 }],
   ])('a location with %s is a 400 without an address and dropped with one', (_n, coords) => {
     const loc = { ...base.location, ...coords };
-    expect(codeOf(() => validateStatic({ ...base, location: loc }))).toBe('location_invalid');
-    const v = validateStatic({ ...base, location: loc, address: ADDRESS });
+    expect(codeOf(() => validateStatic({ ...base, location: loc }, true))).toBe('location_invalid');
+    const v = validateStatic({ ...base, location: loc, address: ADDRESS }, true);
     expect(v.location).toBeNull();
     expect(v.address).toBe(ADDRESS);
   });
 
   it('keeps lat 0 or lon 0 alone (only 0,0 is refused)', () => {
-    expect(validateStatic({ ...base, location: { ...base.location, lat: 0, lon: 3 } }).location?.lat).toBe(0);
+    expect(
+      validateStatic({ ...base, location: { ...base.location, lat: 0, lon: 3 } }, true).location?.lat,
+    ).toBe(0);
   });
 
   it('requires an address when there is no location, and an all-whitespace address counts as none', () => {
     const { location: _l, ...noLoc } = base;
-    expect(codeOf(() => validateStatic(noLoc))).toBe('address_required');
-    expect(codeOf(() => validateStatic({ ...noLoc, address: ' \t\u0000 ' }))).toBe('address_required');
-    expect(validateStatic({ ...noLoc, address: ' x ' }).address).toBe('x');
+    expect(codeOf(() => validateStatic(noLoc, true))).toBe('address_required');
+    expect(codeOf(() => validateStatic({ ...noLoc, address: ' \t\u0000 ' }, true))).toBe('address_required');
+    expect(validateStatic({ ...noLoc, address: ' x ' }, true).address).toBe('x');
   });
 
   it('applies length limits after sanitising', () => {
@@ -88,31 +90,31 @@ describe('validateStatic (unit)', () => {
     // 500 characters once the runs of spaces are collapsed.
     const padded = `${'a '.repeat(249)}a${'   '.repeat(100)}`;
     expect(sanitizeText(padded).length).toBe(499);
-    expect(validateStatic({ ...noLoc, address: padded }).address).toHaveLength(499);
-    expect(validateStatic({ ...noLoc, address: 'a'.repeat(500) }).address).toHaveLength(500);
-    expect(codeOf(() => validateStatic({ ...noLoc, address: 'a'.repeat(501) }))).toBe('address_too_long');
+    expect(validateStatic({ ...noLoc, address: padded }, true).address).toHaveLength(499);
+    expect(validateStatic({ ...noLoc, address: 'a'.repeat(500) }, true).address).toHaveLength(500);
+    expect(codeOf(() => validateStatic({ ...noLoc, address: 'a'.repeat(501) }, true))).toBe(
+      'address_too_long',
+    );
   });
 
   it('drops an impossible accuracy on its own', () => {
     expect(
-      validateStatic({ ...base, location: { ...base.location, accuracyM: -1 } }).location?.accuracyM,
+      validateStatic({ ...base, location: { ...base.location, accuracyM: -1 } }, true).location?.accuracyM,
     ).toBeNull();
   });
 });
 
 describe('validateContent (unit)', () => {
-  const policy = { requiredLocation: false };
-
   it.each([
     ['older than 10 minutes', ago(10 * MINUTE + 1000)],
     ['in the future', ago(-5 * MINUTE)],
     ['beyond the skew allowance', ago(-31 * SECOND)],
   ])('a fix %s is a 400 without an address and dropped with one', (_n, capturedAt) => {
     const loc = { ...base.location, capturedAt };
-    expect(codeOf(() => validateContent(validateStatic({ ...base, location: loc }), NOW, policy))).toBe(
+    expect(codeOf(() => validateContent(validateStatic({ ...base, location: loc }, true), NOW, true))).toBe(
       'location_invalid',
     );
-    const v = validateContent(validateStatic({ ...base, location: loc, address: ADDRESS }), NOW, policy);
+    const v = validateContent(validateStatic({ ...base, location: loc, address: ADDRESS }, true), NOW, true);
     expect(v.location).toBeNull();
   });
 
@@ -121,15 +123,14 @@ describe('validateContent (unit)', () => {
     expect(locationIsFresh(new Date(ago(-10 * SECOND)), NOW)).toBe(true);
   });
 
-  it('with required_location, an SOS with no usable location is a 400 even with an address', () => {
-    const req = { requiredLocation: true };
+  it('a real SOS requires a usable fix even with an address', () => {
     const { location: _l, ...noLoc } = base;
-    expect(codeOf(() => validateContent(validateStatic({ ...noLoc, address: ADDRESS }), NOW, req))).toBe(
-      'location_required',
-    );
+    expect(
+      codeOf(() => validateContent(validateStatic({ ...noLoc, address: ADDRESS }, true), NOW, false)),
+    ).toBe('location_required');
     const stale = { ...base, address: ADDRESS, location: { ...base.location, capturedAt: ago(20 * MINUTE) } };
-    expect(codeOf(() => validateContent(validateStatic(stale), NOW, req))).toBe('location_required');
-    expect(validateContent(validateStatic(base), NOW, req).location).not.toBeNull();
+    expect(codeOf(() => validateContent(validateStatic(stale, false), NOW, false))).toBe('location_invalid');
+    expect(validateContent(validateStatic(base, true), NOW, false).location).not.toBeNull();
   });
 });
 
@@ -144,7 +145,7 @@ describe('budget and limits (unit)', () => {
 
   it('checks per-caller limits before the breaker', () => {
     const rules = sosRules(
-      { userId: 'u', phoneHash: 'p', ip: 'i', intakeCode: 'c', demo: false },
+      { userId: 'u', phoneHash: 'p', ip: 'i', intakeCode: 'c', departmentId: 'd', demo: false },
       DEFAULT_LIMITS,
     );
     expect(rules.map((r) => [r.rule, r.max, r.windowMs])).toEqual([
@@ -153,6 +154,13 @@ describe('budget and limits (unit)', () => {
       ['sos_per_ip', 10, 3_600_000],
       ['intake_breaker', 30, 600_000],
     ]);
+    // The breaker counts per department for a real SOS (PRD §18.7), per intake for a demo one.
+    expect(rules[3]).toMatchObject({ column: 'department_id', value: 'd' });
+    const demo = sosRules(
+      { userId: 'u', phoneHash: 'p', ip: 'i', intakeCode: 'c', departmentId: null, demo: true },
+      DEFAULT_LIMITS,
+    );
+    expect(demo[3]).toMatchObject({ column: 'intake_code', value: 'c' });
   });
 
   it('formats submittedAt to the second', () => {
@@ -169,9 +177,13 @@ describe('validation through the API (PRD §7.4)', () => {
   });
   afterAll(() => closeTestDb());
 
-  async function send(overrides: Record<string, unknown>, opts: Parameters<typeof postSos>[1] = {}) {
+  async function send(
+    overrides: Record<string, unknown>,
+    opts: Parameters<typeof postSos>[1] = {},
+    account: Parameters<typeof caller>[1] = {},
+  ) {
     h ??= await harness({ core: scriptedCore(ok()) });
-    const d = await caller(h);
+    const d = await caller(h, account);
     return d.send(overrides, opts);
   }
 
@@ -192,7 +204,6 @@ describe('validation through the API (PRD §7.4)', () => {
       'a location source outside the list',
       { location: { lat: LAT, lon: LON, capturedAt: '2026-11-17T11:59:00Z', source: 'wifi' } },
     ],
-    ['a missing intake code', { intakeCode: undefined }],
     ['a wrong type', { address: 5 }],
     ['a null field', { address: null }],
     ['a malformed capturedAt', { location: { lat: LAT, lon: LON, capturedAt: 'yesterday', source: 'gps' } }],
@@ -219,12 +230,16 @@ describe('validation through the API (PRD §7.4)', () => {
     expect((await postSos(h.app, { token: d.token(), payload: '{"intakeCode":' })).status).toBe(400);
   });
 
-  it('a stale location is dropped when an address is given', async () => {
+  it('a demo SOS drops a stale location when an address is given', async () => {
     h = await harness({ core: scriptedCore(ok()) });
-    const res = await send({
-      address: ADDRESS,
-      location: { lat: LAT, lon: LON, capturedAt: isoAgo(h.ctx, 11 * MINUTE), source: 'gps' },
-    });
+    const res = await send(
+      {
+        address: ADDRESS,
+        location: { lat: LAT, lon: LON, capturedAt: isoAgo(h.ctx, 11 * MINUTE), source: 'gps' },
+      },
+      {},
+      { demo: true },
+    );
     expect(res.status).toBe(201);
     const row = await getSubmission(h.ctx.db, res.body.receiptId);
     expect(row).toMatchObject({ lat: null, lon: null, location_captured_at: null, address: ADDRESS });
@@ -239,9 +254,8 @@ describe('validation through the API (PRD §7.4)', () => {
     expect(res.body.error.code).toBe('location_invalid');
   });
 
-  it('honours required_location from the field policy', async () => {
+  it('requires a location for real SOS regardless of field policy', async () => {
     h = await harness({ core: scriptedCore(ok()) });
-    await h.ctx.db.updateTable('relay_state').set({ required_location: true }).where('id', '=', 1).execute();
     const res = await send({ location: undefined, address: ADDRESS });
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe('location_required');

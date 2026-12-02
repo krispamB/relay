@@ -12,12 +12,16 @@
  *
  * The audio is never logged: this file logs recording and receipt ids and the Core status only.
  */
+
 import { ALERT_CODES } from '../alerts.js';
 import { addMs, SECOND } from '../clock.js';
 import type { AppContext } from '../context.js';
+import type { CoreClient } from '../core/types.js';
 import type { Db } from '../db/index.js';
 import { isFinalStatus, type Recording } from '../db/types.js';
 import { nextAttemptAt } from '../delivery/backoff.js';
+import { departmentField } from '../departments/registry.js';
+import { isDepartmentActive } from '../departments/state.js';
 import { safeError } from '../errors.js';
 import { bumpLiveVersion } from '../live/version.js';
 import { METRICS } from '../metrics.js';
@@ -73,17 +77,17 @@ export async function runRecordingPass(ctx: AppContext): Promise<void> {
 type Decision =
   | { kind: 'skipped' }
   | { kind: 'waiting' }
-  | { kind: 'paused' }
   | { kind: 'attached'; ids: Ids; demo: boolean }
   | { kind: 'dropped'; ids: Ids; demo: boolean; reason: DropReason; httpStatus?: number }
   | { kind: 'retry'; ids: Ids; attempts: number; reason: string }
-  | { kind: 'auth'; ids: Ids; httpStatus: number };
+  | { kind: 'auth'; ids: Ids; httpStatus: number; departmentId: string };
 
 interface Ids {
   recordingId: string;
   receiptId: string;
   reference: string;
   seq: number;
+  department?: string;
 }
 
 /** Runs inside the claiming transaction: ends the recording as dropped and tells the live view. */
@@ -119,7 +123,7 @@ async function attachOne(ctx: AppContext, recordingId: string): Promise<void> {
 
     const sub = await trx
       .selectFrom('submissions')
-      .select(['status', 'reference', 'is_demo', 'core_call_id'])
+      .select(['status', 'reference', 'is_demo', 'core_call_id', 'department_id'])
       .where('id', '=', rec.submission_id)
       .executeTakeFirstOrThrow();
     const ids: Ids = {
@@ -127,6 +131,7 @@ async function attachOne(ctx: AppContext, recordingId: string): Promise<void> {
       receiptId: rec.submission_id,
       reference: sub.reference,
       seq: rec.seq,
+      ...departmentField(sub.department_id),
     };
     const demo = sub.is_demo;
 
@@ -157,17 +162,14 @@ async function attachOne(ctx: AppContext, recordingId: string): Promise<void> {
       return { kind: 'waiting' };
     }
 
-    // PRD §8.4: while paused, no Core calls of any kind.
-    const state = await trx
-      .selectFrom('relay_state')
-      .select('paused')
-      .where('id', '=', 1)
-      .executeTakeFirstOrThrow();
-    if (state.paused) return { kind: 'paused' };
+    // PRD §8.4 and §18.6: only active departments may make Core calls.
+    const department = sub.department_id === null ? undefined : ctx.departments.get(sub.department_id);
+    if (!department) return { kind: 'skipped' };
+    if (!(await isDepartmentActive(trx, department.id))) return { kind: 'skipped' };
 
-    let result: Awaited<ReturnType<AppContext['core']['saveCallFile']>>;
+    let result: Awaited<ReturnType<CoreClient['saveCallFile']>>;
     try {
-      result = await ctx.core.saveCallFile({
+      result = await department.core.saveCallFile({
         callId: sub.core_call_id,
         name: `${sub.reference}-${rec.seq}.m4a`,
         data: rec.bytes,
@@ -193,7 +195,7 @@ async function attachOne(ctx: AppContext, recordingId: string): Promise<void> {
         return { kind: 'dropped', ids, demo, reason: 'core_rejected', httpStatus: result.httpStatus };
       case 'auth':
         // Core's refusal says nothing about this recording: leave it as it is, pending.
-        return { kind: 'auth', ids, httpStatus: result.httpStatus };
+        return { kind: 'auth', ids, httpStatus: result.httpStatus, departmentId: department.id };
       case 'conflict':
       case 'retryable': {
         const reason = result.kind === 'retryable' ? result.reason : 'HTTP 409';
@@ -247,7 +249,6 @@ async function afterCommit(ctx: AppContext, decision: Decision): Promise<void> {
   switch (decision.kind) {
     case 'skipped':
     case 'waiting':
-    case 'paused':
       return;
     case 'attached':
       ctx.log.info({ ...decision.ids, demo: decision.demo }, 'recording attached');
@@ -262,6 +263,7 @@ async function afterCommit(ctx: AppContext, decision: Decision): Promise<void> {
         await ctx.alerts.raise({
           severity: 'high',
           code: ALERT_CODES.recordingRejected,
+          ...(ids.department ? { department: ids.department } : {}),
           message: `Core rejected the recording of SOS ${ids.reference} with HTTP ${decision.httpStatus}; it was dropped`,
           reference: ids.reference,
           receiptId: ids.receiptId,
@@ -274,6 +276,7 @@ async function afterCommit(ctx: AppContext, decision: Decision): Promise<void> {
         await ctx.alerts.raise({
           severity: 'warning',
           code: ALERT_CODES.recordingDropped,
+          ...(ids.department ? { department: ids.department } : {}),
           message: `Core refused the recording of SOS ${ids.reference} as "call closed" (HTTP 400, or 200 not_found) while the relay still saw the call as open; it was dropped`,
           reference: ids.reference,
           receiptId: ids.receiptId,
@@ -282,6 +285,7 @@ async function afterCommit(ctx: AppContext, decision: Decision): Promise<void> {
         await ctx.alerts.raise({
           severity: 'warning',
           code: ALERT_CODES.recordingDropped,
+          ...(ids.department ? { department: ids.department } : {}),
           message: `The recording of SOS ${ids.reference} could not be attached to the Core call after ${MAX_ATTACH_ATTEMPTS} attempts and was dropped`,
           reference: ids.reference,
           receiptId: ids.receiptId,
@@ -300,7 +304,7 @@ async function afterCommit(ctx: AppContext, decision: Decision): Promise<void> {
         { ...decision.ids, httpStatus: decision.httpStatus },
         'Core refused the API key on SaveCallFile',
       );
-      await pauseForAuth(ctx, `Core returned ${decision.httpStatus} on SaveCallFile`);
+      await pauseForAuth(ctx, decision.departmentId, `Core returned ${decision.httpStatus} on SaveCallFile`);
       return;
   }
 }

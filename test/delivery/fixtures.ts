@@ -1,7 +1,7 @@
 import type { CoreClient, CoreResult, SaveCallInput } from '../../src/core/types.js';
 import type { Db } from '../../src/db/index.js';
 import type { NewSubmission } from '../../src/db/types.js';
-import { unusedCore } from '../helpers/context.js';
+import { TEST_DEPARTMENT_ID, unusedCore } from '../helpers/context.js';
 
 export type SaveResult = CoreResult<{ callId: string }>;
 
@@ -65,6 +65,7 @@ export async function insertSubmission(
       user_id: userId,
       idempotency_key: `key-${n}`,
       intake_code: 'TEST-DEPT',
+      department_id: overrides.is_demo ? null : TEST_DEPARTMENT_ID,
       reference: `SOS-${n}`,
       status: 'queued',
       nature_label: 'SOS – caller recording to follow',

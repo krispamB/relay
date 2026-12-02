@@ -16,7 +16,7 @@ Core is not changed for this integration. The relay uses the public v4 REST API 
 
 | | |
 |---|---|
-| Base URL | `{RESGRID_API_BASE}/api/v4/` |
+| Base URL | `{coreBaseUrl}/api/v4/` |
 | Auth header | `X-Resgrid-ApiKey: rgk_…` |
 | Key scopes needed | `calls.create`, `calls.read`, `calls.update`, `units.read`, `reference.read` |
 | Content type | `application/json` |

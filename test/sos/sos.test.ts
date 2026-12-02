@@ -4,12 +4,21 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MINUTE } from '../../src/clock.js';
 import { DEFAULT_SOS_NATURE_TEXT } from '../../src/config.js';
 import { phoneHash } from '../../src/crypto.js';
+import { getDepartmentState, pauseDelivery } from '../../src/departments/state.js';
 import { parseIntakes } from '../../src/intakes.js';
 import { METRICS } from '../../src/metrics.js';
 import { resetSosBudget, setSosBudget } from '../../src/sos/budget.js';
-import { pauseDelivery } from '../../src/state.js';
 import { eventsFor, getSubmission, ok, scriptedCore } from '../delivery/fixtures.js';
-import { closeTestDb, DEMO_INTAKE_CODE, resetDb, TEST_INTAKE_CODE, unusedCore } from '../helpers/context.js';
+import {
+  closeTestDb,
+  DEMO_INTAKE_CODE,
+  resetDb,
+  setTestDepartmentState,
+  TEST_DEPARTMENT_ID,
+  TEST_INTAKE_CODE,
+  testIntakes,
+  unusedCore,
+} from '../helpers/context.js';
 import {
   ADDRESS,
   caller,
@@ -133,7 +142,9 @@ describe('responses (PRD §7.4, app PRD §7.1)', () => {
     const row = await getSubmission(h.ctx.db, res.body.receiptId);
     expect(row.status).toBe('queued');
     expect(row.next_attempt_at!.getTime() - h.ctx.clock.now().getTime()).toBe(delayMs);
-    expect(h.metrics.count(METRICS.submissions, { outcome: 'queued' })).toBe(1);
+    expect(h.metrics.count(METRICS.submissions, { outcome: 'queued', department: TEST_DEPARTMENT_ID })).toBe(
+      1,
+    );
   });
 
   it.each([401, 403])(
@@ -153,12 +164,14 @@ describe('responses (PRD §7.4, app PRD §7.1)', () => {
         },
       });
       expect(res.headers['retry-after']).toBe('60');
-      expect(
-        (await h.ctx.db.selectFrom('relay_state').select('paused').executeTakeFirstOrThrow()).paused,
-      ).toBe(true);
+      expect((await getDepartmentState(h.ctx.db, TEST_DEPARTMENT_ID)).lifecycle).toBe('paused');
       expect(h.ctx.alerts.codes()).toEqual(['delivery_paused']);
-      expect(h.metrics.count(METRICS.submissions, { outcome: 'not_sent' })).toBe(1);
-      expect(h.metrics.count(METRICS.submissions, { outcome: 'queued' })).toBe(0);
+      expect(
+        h.metrics.count(METRICS.submissions, { outcome: 'not_sent', department: TEST_DEPARTMENT_ID }),
+      ).toBe(1);
+      expect(
+        h.metrics.count(METRICS.submissions, { outcome: 'queued', department: TEST_DEPARTMENT_ID }),
+      ).toBe(0);
 
       // The row: failed, never to be attempted again.
       const rows = await h.ctx.db.selectFrom('submissions').selectAll().execute();
@@ -185,13 +198,14 @@ describe('responses (PRD §7.4, app PRD §7.1)', () => {
       expect(status.statusCode).toBe(200);
       expect(status.json().status).toBe('failed');
 
-      // A new SOS from the user is not a 409 pointing at the refused one: it is refused while paused.
+      // The paused department still owns the fix: a new SOS gets 503 and nothing is saved.
       const next = await d.send();
       expect(next.status).toBe(503);
+      expect(next.body.error.code).toBe('unavailable');
       expect(next.body.receiptId).toBeUndefined();
 
       // Once resumed, a new SOS goes through, and the refused one is never sent.
-      await h.ctx.db.updateTable('relay_state').set({ paused: false }).where('id', '=', 1).execute();
+      await setTestDepartmentState(h.ctx.db, { lifecycle: 'active' });
       const after = await d.send();
       expect(after.status).toBe(201);
       expect(after.body.status).toBe('received');
@@ -203,7 +217,8 @@ describe('responses (PRD §7.4, app PRD §7.1)', () => {
     // Pauses delivery in the same transaction that saves the SOS, i.e. after step 10 passed.
     async function pauseOnInsert(hh: Harness) {
       await sql`CREATE OR REPLACE FUNCTION test_pause_on_insert() RETURNS trigger AS $$
-        BEGIN UPDATE relay_state SET paused = true, paused_reason = 'test' WHERE id = 1; RETURN NEW; END
+        BEGIN UPDATE department_state SET lifecycle = 'paused', paused_reason = 'test'
+          WHERE department_id = 'test-dept'; RETURN NEW; END
         $$ LANGUAGE plpgsql`.execute(hh.ctx.db);
       await sql`CREATE TRIGGER test_pause_on_insert AFTER INSERT ON submissions
         FOR EACH ROW EXECUTE FUNCTION test_pause_on_insert()`.execute(hh.ctx.db);
@@ -253,9 +268,9 @@ describe('responses (PRD §7.4, app PRD §7.1)', () => {
 
   it('a demo SOS is still accepted and received while paused', async () => {
     h = await harness({ core: unusedCore() });
-    const d = await caller(h);
-    await pauseDelivery(h.ctx.db, h.ctx.clock.now(), 'test');
-    const res = await d.send({ intakeCode: DEMO_INTAKE_CODE });
+    const d = await caller(h, { demo: true });
+    await pauseDelivery(h.ctx.db, TEST_DEPARTMENT_ID, h.ctx.clock.now(), 'test');
+    const res = await d.send();
     expect(res.status).toBe(201);
     expect(res.body.status).toBe('received');
   });
@@ -286,7 +301,9 @@ describe('responses (PRD §7.4, app PRD §7.1)', () => {
       submittedAt: first.body.submittedAt,
     });
     expect(await submissionCount(h)).toBe(1);
-    expect(h.metrics.count(METRICS.submissions, { outcome: 'conflict' })).toBe(1);
+    expect(
+      h.metrics.count(METRICS.submissions, { outcome: 'conflict', department: TEST_DEPARTMENT_ID }),
+    ).toBe(1);
   });
 
   it('401 with the auth codes for a missing, malformed, expired or revoked access token', async () => {
@@ -369,46 +386,39 @@ describe('responses (PRD §7.4, app PRD §7.1)', () => {
     expect(await submissionCount(h)).toBe(0);
   });
 
-  it('accepts the smallest body: an intake code and an address', async () => {
-    h = await harness({ core: scriptedCore(ok()) });
-    const d = await caller(h);
+  it('accepts an address-only demo SOS', async () => {
+    h = await harness({ core: unusedCore() });
+    const d = await caller(h, { demo: true });
     const res = await postSos(h.app, {
       token: d.token(),
-      body: { intakeCode: TEST_INTAKE_CODE, address: ADDRESS },
+      body: { intakeCode: DEMO_INTAKE_CODE, address: ADDRESS },
     });
     expect(res.status).toBe(201);
     expect(await getSubmission(h.ctx.db, res.body.receiptId)).toMatchObject({ address: ADDRESS, lat: null });
   });
 
-  it('404 for an unknown intake, 410 for a disabled one', async () => {
+  it('410 for a disabled demo intake', async () => {
     h = await harness();
     h.ctx.intakes = parseIntakes([
       {
-        code: TEST_INTAKE_CODE,
+        code: DEMO_INTAKE_CODE,
+        demo: true,
         displayName: 'T',
         emergencyPhone: '112',
         natures: [{ id: 'medical', label: 'Medical emergency' }],
         enabled: false,
       },
     ]);
-    const d = await caller(h);
+    const d = await caller(h, { demo: true });
     const gone = await d.send();
     expect(gone.status).toBe(410);
     expect(gone.body.error.code).toBe('intake_disabled');
-    const unknown = await d.send({ intakeCode: 'NO-SUCH-INTAKE' });
-    expect(unknown.status).toBe(404);
   });
 
   it.each([
-    ['paused', async (hh: Harness) => void (await pauseDelivery(hh.ctx.db, hh.ctx.clock.now(), 'test'))],
     [
       'unhealthy',
-      async (hh: Harness) =>
-        void (await hh.ctx.db
-          .updateTable('relay_state')
-          .set({ check_status: 'unhealthy' })
-          .where('id', '=', 1)
-          .execute()),
+      async (hh: Harness) => void (await setTestDepartmentState(hh.ctx.db, { check_status: 'unhealthy' })),
     ],
     ['never checked', async (_hh: Harness) => {}],
     [
@@ -441,7 +451,9 @@ describe('replays (PRD §7.4, §8.3, AC3)', () => {
     expect(again.body).toEqual(first.body);
     expect(core.calls).toHaveLength(1);
     expect(await submissionCount(h)).toBe(1);
-    expect(h.metrics.count(METRICS.submissions, { outcome: 'replay' })).toBe(1);
+    expect(h.metrics.count(METRICS.submissions, { outcome: 'replay', department: TEST_DEPARTMENT_ID })).toBe(
+      1,
+    );
   });
 
   it('returns the current state: 202 while queued, 201 once dispatched or closed', async () => {
@@ -524,19 +536,21 @@ describe('the order of checks (PRD §7.4)', () => {
     expect(res.status).toBe(403);
   });
 
-  it('3 before 5: an invalid body is a 400 even for an unknown intake', async () => {
+  it('3 before 5: an invalid body is a 400 even when the demo intake is not configured', async () => {
     h = await harness();
-    expect((await (await caller(h)).send({ intakeCode: 'NO-SUCH-INTAKE', nature: 'fire' })).status).toBe(400);
+    h.ctx.intakes = parseIntakes([testIntakes().get(TEST_INTAKE_CODE)]);
+    expect((await (await caller(h, { demo: true })).send({ nature: 'fire' })).status).toBe(400);
   });
 
-  it('5 before 6: a replay to an intake that has since been disabled gets 410', async () => {
+  it('5 before 6: a replay to a demo intake that has since been disabled gets 410', async () => {
     h = await harness({ core: scriptedCore(ok()) });
-    const d = await caller(h);
+    const d = await caller(h, { demo: true });
     const key = randomUUID();
     expect((await d.send({}, { key })).status).toBe(201);
     h.ctx.intakes = parseIntakes([
       {
-        code: TEST_INTAKE_CODE,
+        code: DEMO_INTAKE_CODE,
+        demo: true,
         displayName: 'T',
         emergencyPhone: '112',
         natures: [{ id: 'medical', label: 'Medical emergency' }],
@@ -577,7 +591,7 @@ describe('the order of checks (PRD §7.4)', () => {
     const key = randomUUID();
     const first = await d.send({}, { key });
     expect(first.status).toBe(202);
-    await pauseDelivery(h.ctx.db, h.ctx.clock.now(), 'test');
+    await pauseDelivery(h.ctx.db, TEST_DEPARTMENT_ID, h.ctx.clock.now(), 'test');
 
     const replay = await d.send({}, { key });
     expect(replay.status).toBe(202);
@@ -596,12 +610,12 @@ describe('the order of checks (PRD §7.4)', () => {
     expect((await d.send()).status).toBe(403);
   });
 
-  it('9 before 10: over a limit while paused is a 429, not a 503', async () => {
+  it('9 before 10: checks the limit before the routed department’s health', async () => {
     h = await harness({ core: scriptedCore(ok()), limits: { sosPerUserPer24h: 1 } });
     const d = await caller(h);
     await d.send();
     await closeAll(h, d.user.id);
-    await pauseDelivery(h.ctx.db, h.ctx.clock.now(), 'test');
+    await setTestDepartmentState(h.ctx.db, { check_status: 'unhealthy' });
     expect((await d.send()).status).toBe(429);
   });
 });
@@ -609,9 +623,9 @@ describe('the order of checks (PRD §7.4)', () => {
 describe('demo intake (PRD §6.3)', () => {
   it('works while delivery is paused and never touches Core', async () => {
     h = await harness({ core: unusedCore(), healthy: false });
-    await pauseDelivery(h.ctx.db, h.ctx.clock.now(), 'test');
-    const d = await caller(h);
-    const res = await d.send({ intakeCode: DEMO_INTAKE_CODE });
+    await pauseDelivery(h.ctx.db, TEST_DEPARTMENT_ID, h.ctx.clock.now(), 'test');
+    const d = await caller(h, { demo: true });
+    const res = await d.send();
     expect(res.status).toBe(201);
     expect(res.body.status).toBe('received');
     const row = await getSubmission(h.ctx.db, res.body.receiptId);
@@ -636,12 +650,12 @@ describe('OpenAPI', () => {
     const res = await h.app.inject({ method: 'GET', url: '/v1/openapi.json' });
     const op = res.json().paths['/v1/sos'].post;
     expect(Object.keys(op.responses).sort()).toEqual(
-      ['201', '202', '400', '401', '403', '404', '409', '410', '429', '503'].sort(),
+      ['201', '202', '400', '401', '403', '409', '410', '422', '429', '503'].sort(),
     );
     expect(op.parameters.map((p: { name: string }) => p.name)).toEqual(['idempotency-key']);
     const body = op.requestBody.content['application/json'].schema;
     expect(body.additionalProperties).toBe(false);
-    expect(body.required).toEqual(['intakeCode']);
+    expect(body.required).toBeUndefined();
     expect(Object.keys(body.properties).sort()).toEqual(['address', 'intakeCode', 'location']);
     expect(op.security).toEqual([{ accessToken: [] }]);
     const conflict = op.responses['409'].content['application/json'].schema;
@@ -658,7 +672,7 @@ describe('a stale capturedAt relative to the clock', () => {
       address: ADDRESS,
       location: { lat: LAT, lon: LON, capturedAt: isoAgo(h.ctx, 11 * MINUTE), source: 'gps' },
     });
-    expect(res.status).toBe(201);
-    expect((await getSubmission(h.ctx.db, res.body.receiptId)).lat).toBeNull();
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('location_invalid');
   });
 });

@@ -3,9 +3,9 @@
  * subscribe and on every ping; while `live_watch_until` is in the future the status poller reads
  * that SOS's call every 15 s whatever its status, and the unit poll step runs while it is dispatched.
  *
- * The 15 s floor per call holds across instances because the poller claims a row by moving
- * `next_poll_at` forward and stamping `last_poll_at` before it calls Core, and a watch only ever
- * pulls `next_poll_at` earlier, never below `last_poll_at + 15 s`.
+ * The floor holds across relay instances because the poller stamps the SOS's `last_poll_at` when
+ * it claims a GetCall against its department's Core. A watch may pull `next_poll_at` earlier,
+ * down to `last_poll_at + 15 s`.
  */
 import { sql } from 'kysely';
 import { SECOND } from '../clock.js';

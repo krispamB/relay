@@ -19,6 +19,10 @@ WORKDIR /app
 COPY --from=prod-deps --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/dist ./dist
 COPY --chown=node:node migrations ./migrations
+# Department definitions and their geometry (sos-relay-PRD.md §18.2). DEPARTMENTS_FILE picks the file.
+COPY --chown=node:node departments.json departments.local.json ./
+COPY --chown=node:node departments ./departments
+COPY --chown=node:node data/grid3/states.json ./data/grid3/states.json
 COPY --chown=node:node package.json ./
 USER node
 EXPOSE 3000 3001

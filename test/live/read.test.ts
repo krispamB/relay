@@ -6,7 +6,7 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import type { NewSubmission } from '../../src/db/types.js';
 import { readSnapshot, readSnapshotById } from '../../src/live/read.js';
 import { getSubmission, insertSubmission } from '../delivery/fixtures.js';
-import { closeTestDb, resetDb, testDb } from '../helpers/context.js';
+import { closeTestDb, resetDb, testDb, testDepartments, testIntakes } from '../helpers/context.js';
 
 beforeEach(() => resetDb());
 afterAll(() => closeTestDb());
@@ -56,13 +56,15 @@ async function unit(submissionId: string, key: string, lat: number | null, lon: 
 describe('readSnapshot', () => {
   it('a fresh SOS: version 0, recording none, no units, updatedAt the acceptance time', async () => {
     const { id, userId } = await submission();
-    const snap = await readSnapshot(testDb(), id, userId, now);
+    const snap = await readSnapshot(testDb(), id, userId, now, testDepartments(), testIntakes());
     expect(snap).toEqual({
       type: 'state',
       version: 0,
       receiptId: id,
       reference: expect.stringMatching(/^SOS-/),
       status: 'queued',
+      departmentName: 'Test Fire Service',
+      emergencyPhone: '112',
       updatedAt: accepted.toISOString(),
       recording: { status: 'none' },
       units: [],
@@ -72,14 +74,18 @@ describe('readSnapshot', () => {
   it('is null for another user, and for an unknown id', async () => {
     const { id } = await submission();
     const other = await submission();
-    expect(await readSnapshot(testDb(), id, other.userId, now)).toBeNull();
-    expect(await readSnapshot(testDb(), 'sos_missing', other.userId, now)).toBeNull();
+    expect(await readSnapshot(testDb(), id, other.userId, now, testDepartments(), testIntakes())).toBeNull();
+    expect(
+      await readSnapshot(testDb(), 'sos_missing', other.userId, now, testDepartments(), testIntakes()),
+    ).toBeNull();
   });
 
   it('version is live_version as a number', async () => {
     const { id, userId } = await submission();
     await testDb().updateTable('submissions').set({ live_version: '41' }).where('id', '=', id).execute();
-    expect((await readSnapshot(testDb(), id, userId, now))?.version).toBe(41);
+    expect((await readSnapshot(testDb(), id, userId, now, testDepartments(), testIntakes()))?.version).toBe(
+      41,
+    );
   });
 
   it('updatedAt is the time of the latest status change', async () => {
@@ -98,14 +104,18 @@ describe('readSnapshot', () => {
         },
       ])
       .execute();
-    expect((await readSnapshot(testDb(), id, userId, now))?.updatedAt).toBe(changed.toISOString());
+    expect((await readSnapshot(testDb(), id, userId, now, testDepartments(), testIntakes()))?.updatedAt).toBe(
+      changed.toISOString(),
+    );
   });
 
   it('recording status is that of the highest seq', async () => {
     const { id, userId } = await submission();
     await recording(id, 2, 'pending');
     await recording(id, 1, 'attached');
-    expect((await readSnapshot(testDb(), id, userId, now))?.recording).toEqual({ status: 'pending' });
+    expect(
+      (await readSnapshot(testDb(), id, userId, now, testDepartments(), testIntakes()))?.recording,
+    ).toEqual({ status: 'pending' });
   });
 
   it('units show only while dispatched, with distance from the incident location', async () => {
@@ -113,7 +123,7 @@ describe('readSnapshot', () => {
     await unit(id, 'u_far', 6.6, 3.3792);
     await unit(id, 'u_near', 6.53, 3.3792);
     await unit(id, 'u_nofix', null, null);
-    const snap = await readSnapshot(testDb(), id, userId, now);
+    const snap = await readSnapshot(testDb(), id, userId, now, testDepartments(), testIntakes());
     expect(snap?.units.map((u) => u.key)).toEqual(['u_near', 'u_far', 'u_nofix']);
     expect(snap?.units[0]).toEqual({
       key: 'u_near',
@@ -132,7 +142,9 @@ describe('readSnapshot', () => {
     });
 
     await testDb().updateTable('submissions').set({ status: 'closed' }).where('id', '=', id).execute();
-    expect((await readSnapshot(testDb(), id, userId, now))?.units).toEqual([]);
+    expect((await readSnapshot(testDb(), id, userId, now, testDepartments(), testIntakes()))?.units).toEqual(
+      [],
+    );
   });
 
   it("distance uses the caller's live location while it is under 2 minutes old", async () => {
@@ -143,15 +155,20 @@ describe('readSnapshot', () => {
       .set({ live_lat: 6.53, live_lon: 3.3792, live_at: new Date(now.getTime() - 60_000) })
       .where('id', '=', id)
       .execute();
-    expect((await readSnapshot(testDb(), id, userId, now))?.units[0]?.distanceM).toBe(0);
+    expect(
+      (await readSnapshot(testDb(), id, userId, now, testDepartments(), testIntakes()))?.units[0]?.distanceM,
+    ).toBe(0);
   });
 });
 
 describe('readSnapshotById', () => {
   it('the same snapshot plus the owner id, without an owner check', async () => {
     const { id, userId } = await submission();
-    const owned = await readSnapshot(testDb(), id, userId, now);
-    expect(await readSnapshotById(testDb(), id, now)).toEqual({ ...owned, userId });
-    expect(await readSnapshotById(testDb(), 'sos_missing', now)).toBeNull();
+    const owned = await readSnapshot(testDb(), id, userId, now, testDepartments(), testIntakes());
+    expect(await readSnapshotById(testDb(), id, now, testDepartments(), testIntakes())).toEqual({
+      ...owned,
+      userId,
+    });
+    expect(await readSnapshotById(testDb(), 'sos_missing', now, testDepartments(), testIntakes())).toBeNull();
   });
 });

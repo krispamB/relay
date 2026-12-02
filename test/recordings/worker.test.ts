@@ -7,13 +7,23 @@ import { SECOND } from '../../src/clock.js';
 import { createCoreClient } from '../../src/core/client.js';
 import type { CoreClient } from '../../src/core/types.js';
 import { attemptDelivery } from '../../src/delivery/deliver.js';
+import { DepartmentRegistry } from '../../src/departments/registry.js';
+import { getDepartmentState, pauseDelivery, resumeDelivery } from '../../src/departments/state.js';
 import { newReceiptId } from '../../src/ids.js';
 import { buildJobs } from '../../src/jobs/index.js';
 import { createRecordingWorker, runRecordingPass } from '../../src/jobs/recordingWorker.js';
 import { METRICS } from '../../src/metrics.js';
-import { getState, pauseDelivery, resumeDelivery } from '../../src/state.js';
 import { getSubmission } from '../delivery/fixtures.js';
-import { closeTestDb, createTestContext, resetDb, type TestContext, unusedCore } from '../helpers/context.js';
+import {
+  closeTestDb,
+  createTestContext,
+  resetDb,
+  setTestCore,
+  TEST_DEPARTMENT_ID,
+  type TestContext,
+  testDefinition,
+  unusedCore,
+} from '../helpers/context.js';
 import { seedUser } from '../helpers/seed.js';
 import { insertSubmissionOn, mockContext } from '../jobs/fixtures.js';
 import { capturingLogger, RecordingMetrics } from '../sos/helpers.js';
@@ -63,7 +73,7 @@ const fileRetryable = (retryAfterSeconds?: number): FileResult => ({
   ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
 });
 
-function metricsContext(overrides: Partial<TestContext> = {}) {
+function metricsContext(overrides: Parameters<typeof createTestContext>[0] = {}) {
   const metrics = new RecordingMetrics();
   return { ctx: createTestContext({ metrics, ...overrides }), metrics };
 }
@@ -81,6 +91,7 @@ async function seedSos(
     status?: 'queued' | 'received' | 'dispatched' | 'closed' | 'failed';
     demo?: boolean;
     callId?: string | null;
+    departmentId?: string;
   } = {},
 ): Promise<Seeded> {
   const seeded = await seedUser(ctx);
@@ -89,6 +100,7 @@ async function seedSos(
     status: opts.status ?? 'received',
     is_demo: opts.demo ?? false,
     core_call_id: opts.callId === undefined ? '48213' : opts.callId,
+    ...(opts.departmentId === undefined ? {} : { department_id: opts.departmentId }),
   });
   const row = await getSubmission(ctx.db, id);
   return { userId: seeded.user.id, token: seeded.token, id, reference: row.reference };
@@ -264,9 +276,12 @@ describe('recording worker', () => {
       const { log, lines } = capturingLogger();
       const ctx = mockContext(mock);
       ctx.log = log;
-      ctx.core = createCoreClient(
-        { apiBase: mock.url, apiKey: DEFAULT_API_KEY },
-        { log, metrics: ctx.metrics, clock: ctx.clock },
+      setTestCore(
+        ctx,
+        createCoreClient(
+          { apiBase: mock.url, apiKey: DEFAULT_API_KEY },
+          { log, metrics: ctx.metrics, clock: ctx.clock },
+        ),
       );
       const marker = 'WORKER-LOG-MARKER-0123456789';
       const bytes = m4a(marker, 600);
@@ -460,7 +475,7 @@ describe('recording worker', () => {
 
         await runRecordingPass(ctx);
 
-        expect((await getState(ctx.db)).paused).toBe(true);
+        expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).lifecycle).toBe('paused');
         expect(ctx.alerts.codes()).toContain(ALERT_CODES.deliveryPaused);
         expect(ctx.alerts.alerts.find((a) => a.code === ALERT_CODES.deliveryPaused)).toMatchObject({
           severity: 'critical',
@@ -474,16 +489,50 @@ describe('recording worker', () => {
         await runRecordingPass(ctx);
         expect(core.calls).toHaveLength(1);
 
-        await resumeDelivery(ctx.db);
+        await resumeDelivery(ctx.db, TEST_DEPARTMENT_ID);
         await runRecordingPass(ctx);
         expect(core.calls).toHaveLength(2);
         expect((await recording(ctx, id)).status).toBe('attached');
       },
     );
 
+    it('attaches through the SOS’s active department while another department is inactive', async () => {
+      const inactiveCore = scriptedFiles(fileOk('wrong'));
+      const activeCore = scriptedFiles(fileOk('right'));
+      const otherId = 'other-dept';
+      const departments = new DepartmentRegistry([
+        { id: TEST_DEPARTMENT_ID, definition: testDefinition(), core: inactiveCore },
+        { id: otherId, definition: testDefinition({ id: otherId }), core: activeCore },
+      ]);
+      const ctx = createTestContext({ departments });
+      await ctx.db
+        .updateTable('department_state')
+        .set({ lifecycle: 'inactive' })
+        .where('department_id', '=', TEST_DEPARTMENT_ID)
+        .execute();
+      await ctx.db
+        .insertInto('department_state')
+        .values({ department_id: otherId, lifecycle: 'active' })
+        .execute();
+      const inactiveSos = await seedSos(ctx);
+      const activeSos = await seedSos(ctx, { departmentId: otherId });
+      const inactiveRecording = await seedRecording(ctx, inactiveSos.id);
+      const activeRecording = await seedRecording(ctx, activeSos.id);
+
+      await runRecordingPass(ctx);
+
+      expect(inactiveCore.calls).toHaveLength(0);
+      expect(activeCore.calls).toHaveLength(1);
+      expect(await recording(ctx, inactiveRecording)).toMatchObject({ status: 'pending', attempts: 0 });
+      expect(await recording(ctx, activeRecording)).toMatchObject({
+        status: 'attached',
+        core_file_id: 'right',
+      });
+    });
+
     it('still drops a closed SOS’s recording and attaches a demo one while delivery is paused', async () => {
       const { ctx } = metricsContext(); // no Core call may happen
-      await pauseDelivery(ctx.db, ctx.clock.now(), 'test');
+      await pauseDelivery(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), 'test');
       const closed = await seedSos(ctx, { status: 'closed' });
       const demo = await seedSos(ctx, { demo: true, callId: null });
       const a = await seedRecording(ctx, closed.id);
@@ -509,7 +558,7 @@ describe('recording worker', () => {
       expect(alert).toMatchObject({ severity: 'high', reference: s.reference, receiptId: s.id });
       expect(alert?.message).toContain(String(httpStatus));
       // The relay is not paused by a refusal of one file.
-      expect((await getState(ctx.db)).paused).toBe(false);
+      expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).lifecycle).toBe('active');
     });
 
     it('bumps the live version once per status change, and not when it only reschedules', async () => {

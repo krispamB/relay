@@ -151,7 +151,8 @@ describe('200 OK', () => {
     expect(body.session.refreshToken).not.toBe(signedUp.session.refreshToken);
     const mine = await me(app, body.session.accessToken);
     expect(mine.statusCode).toBe(200);
-    expect(mine.json()).toEqual({ user: signedUp.user });
+    // /me adds the operator's demo flag to the sign-up user shape.
+    expect(mine.json()).toEqual({ user: { ...signedUp.user, demo: false } });
 
     const check = verifyAccessToken(keys.access, body.session.accessToken, ctx.clock.now());
     expect(check.kind).toBe('valid');

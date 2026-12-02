@@ -11,6 +11,8 @@ export interface WebhookAlerterDeps {
   clock: Clock;
   log: Logger;
   webhookUrl: string | undefined;
+  /** Department id → validated webhook URL, resolved from definitions at boot. */
+  departmentWebhookUrls?: Record<string, string>;
   fetchImpl?: typeof fetch;
   /** Per-try timeout. Default 3000. */
   timeoutMs?: number;
@@ -32,17 +34,24 @@ const LOG_LEVEL: Record<Severity, 'fatal' | 'error' | 'warn'> = {
 /** PRD §11.2. Always logs; posts to the webhook at most once per code per 15 minutes. */
 export function createWebhookAlerter(deps: WebhookAlerterDeps): FlushableAlerter {
   const { db, clock, log, webhookUrl } = deps;
+  const departmentWebhookUrls = deps.departmentWebhookUrls ?? {};
   const doFetch = deps.fetchImpl ?? fetch;
   const timeoutMs = deps.timeoutMs ?? 3000;
   const delays = deps.retryDelaysMs ?? [500, 2000];
   const inflight = new Set<Promise<void>>();
 
   /** True when this call won the right to send. Atomic across instances: one upsert statement. */
-  async function claim(code: string, now: Date, always: boolean): Promise<boolean> {
+  async function claim(
+    code: string,
+    department: string | undefined,
+    now: Date,
+    always: boolean,
+  ): Promise<boolean> {
     const cutoff = new Date(now.getTime() - ALERT_DEDUP_MS);
+    const scopeCode = department === undefined ? code : `${department}:${code}`;
     const q = db
       .insertInto('alert_log')
-      .values({ code, last_sent_at: now })
+      .values({ code: scopeCode, last_sent_at: now })
       .onConflict((oc) => {
         const upd = oc.column('code').doUpdateSet({ last_sent_at: now });
         return always ? upd : upd.where('alert_log.last_sent_at', '<=', cutoff);
@@ -52,7 +61,7 @@ export function createWebhookAlerter(deps: WebhookAlerterDeps): FlushableAlerter
     return row !== undefined;
   }
 
-  async function attempt(body: string): Promise<boolean> {
+  async function attempt(url: string, body: string): Promise<boolean> {
     const ctl = new AbortController();
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<'timeout'>((resolve) => {
@@ -63,7 +72,7 @@ export function createWebhookAlerter(deps: WebhookAlerterDeps): FlushableAlerter
     });
     try {
       const res = await Promise.race([
-        doFetch(webhookUrl as string, {
+        doFetch(url, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body,
@@ -80,18 +89,19 @@ export function createWebhookAlerter(deps: WebhookAlerterDeps): FlushableAlerter
     }
   }
 
-  async function deliver(alert: Alert, at: Date): Promise<void> {
+  async function deliver(alert: Alert, at: Date, url: string): Promise<void> {
     const body = JSON.stringify({
       severity: alert.severity,
       code: alert.code,
       text: `[${alert.severity}] ${alert.message}`,
       reference: alert.reference ?? null,
       receiptId: alert.receiptId ?? null,
+      ...(alert.department === undefined ? {} : { department: alert.department }),
       at: at.toISOString(),
     });
     const tries = delays.length + 1;
     for (let i = 0; i < tries; i++) {
-      if (await attempt(body)) return;
+      if (await attempt(url, body)) return;
       if (i < delays.length) await new Promise((r) => setTimeout(r, delays[i]));
     }
     // Never log the URL or the error text: either may carry the secret.
@@ -106,24 +116,30 @@ export function createWebhookAlerter(deps: WebhookAlerterDeps): FlushableAlerter
           {
             alert: alert.code,
             severity: alert.severity,
+            department: alert.department,
             reference: alert.reference,
             receiptId: alert.receiptId,
           },
           alert.message,
         );
-        if (!webhookUrl) return;
+        const urls = [
+          webhookUrl,
+          alert.department ? departmentWebhookUrls[alert.department] : undefined,
+        ].filter((url): url is string => url !== undefined);
+        if (urls.length === 0) return;
         let send = true;
         try {
-          send = await claim(alert.code, now, alert.always === true);
+          send = await claim(alert.code, alert.department, now, alert.always === true);
         } catch (err) {
           // Better a duplicate alert than none.
           log.error(
-            { error: safeError(err), code: alert.code },
+            { error: safeError(err), code: alert.code, department: alert.department },
             'alert de-duplication failed; sending anyway',
           );
         }
         if (!send) return;
-        const p: Promise<void> = deliver(alert, now)
+        const p: Promise<void> = Promise.all(urls.map((url) => deliver(alert, now, url)))
+          .then(() => undefined)
           .catch(() => {})
           .finally(() => inflight.delete(p));
         inflight.add(p);

@@ -1,8 +1,8 @@
 import type { Alerter } from './alerts.js';
 import type { Clock } from './clock.js';
 import type { Config } from './config.js';
-import type { CoreClient } from './core/types.js';
 import type { Db } from './db/index.js';
+import type { DepartmentRegistry } from './departments/registry.js';
 import type { Intakes } from './intakes.js';
 import type { Logger } from './logger.js';
 import type { Metrics } from './metrics.js';
@@ -14,7 +14,8 @@ export interface AppContext {
   clock: Clock;
   log: Logger;
   intakes: Intakes;
-  core: CoreClient;
+  /** The departments, each with its definition and Core client. */
+  departments: DepartmentRegistry;
   alerts: Alerter;
   metrics: Metrics;
 }

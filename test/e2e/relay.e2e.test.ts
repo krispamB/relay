@@ -19,9 +19,9 @@ import {
   closeTestDb,
   DEMO_INTAKE_CODE,
   resetDb,
+  TEST_DEPARTMENT_ID,
   TEST_INTAKE_CODE,
   type TestContext,
-  testConfig,
 } from '../helpers/context.js';
 import { type Harness, harness, postSos, sosBody } from '../sos/helpers.js';
 
@@ -45,13 +45,11 @@ afterAll(async () => {
 beforeEach(async () => {
   mock.control.reset();
   await resetDb();
-  const base = testConfig();
   h = await harness({
     core: createCoreClient(
       { apiBase: mock.url, apiKey: DEFAULT_API_KEY },
       { log: silentLogger(), metrics: new NoopMetrics() },
     ),
-    config: { resgrid: { ...base.resgrid, apiBase: mock.url, apiKey: DEFAULT_API_KEY } },
   });
 });
 
@@ -78,6 +76,7 @@ afterEach(async () => {
 // ---------------------------------------------------------------------------------------------
 
 const ctxOf = (): TestContext => h!.ctx;
+const RESUME = `/admin/v1/departments/${TEST_DEPARTMENT_ID}/resume`;
 const appOf = (): PublicApp => h!.app;
 
 let userSeq = 0;
@@ -266,10 +265,10 @@ describe('Core refuses the API key (401)', () => {
     expect(replay.body.status).toBe('failed');
     expect((await getStatus(replay.body.receiptId, tokenA)).body.status).toBe('failed');
 
-    // The refused SOS does not hold the user's one open SOS: a new one is refused for the pause,
-    // not with a 409 pointing at it. A second user is refused too, and the intake says so.
+    // The paused department still owns its area: both callers' new SOS get 503, nothing is saved.
     const againA = await postSos(appOf(), { token: tokenA, body: sosBody(ctxOf()) });
     expect(againA.status).toBe(503);
+    expect(againA.body.error).toMatchObject({ code: 'unavailable' });
     const second = await postSos(appOf(), { token: tokenB, body: sosBody(ctxOf()) });
     expect(second.status).toBe(503);
     expect((await getIntake()).body.available).toBe(false);
@@ -280,11 +279,11 @@ describe('Core refuses the API key (401)', () => {
     expect(mock.control.requests()).toHaveLength(before);
 
     // Resume with the key still wrong: refused, stays paused.
-    const refused = await adminPost('/admin/v1/delivery/resume');
+    const refused = await adminPost(RESUME);
     expect(refused.status).toBe(409);
 
     mock.control.setApiKey(DEFAULT_API_KEY);
-    const resumed = await adminPost('/admin/v1/delivery/resume');
+    const resumed = await adminPost(RESUME);
     expect(resumed.status).toBe(200);
     expect(resumed.body.paused).toBe(false);
     expect((await getIntake()).body.available).toBe(true);
@@ -323,7 +322,7 @@ describe('Core refuses the API key (401)', () => {
     expect((await getStatus(a.body.receiptId, tokenA)).body.status).toBe('queued');
 
     mock.control.setApiKey(DEFAULT_API_KEY);
-    expect((await adminPost('/admin/v1/delivery/resume')).status).toBe(200);
+    expect((await adminPost(RESUME)).status).toBe(200);
     await passAfter(10);
     expect((await getStatus(a.body.receiptId, tokenA)).body.status).toBe('received');
     expect(mock.control.calls().map((c) => c.ExternalId)).toEqual([a.body.receiptId]);
@@ -375,11 +374,25 @@ describe('demo intake', () => {
     const token = await signUp();
     const intake = await getIntake(DEMO_INTAKE_CODE);
     expect(intake.body.demo).toBe(true);
+    const headers = { authorization: `Bearer ${token}` };
+    const me = async () =>
+      (await appOf().inject({ method: 'GET', url: '/v1/me', headers })).json() as {
+        user: { id: string; demo: boolean };
+      };
+    const { user } = await me();
+    expect(user.demo).toBe(false);
 
-    const res = await postSos(appOf(), {
-      token,
-      body: sosBody(ctxOf(), { intakeCode: DEMO_INTAKE_CODE }),
+    const admin = await buildAdminApp(ctxOf());
+    const flagged = await admin.inject({
+      method: 'POST',
+      url: `/admin/v1/users/${user.id}/demo`,
+      headers: { authorization: `Bearer ${ctxOf().config.adminToken}` },
     });
+    await admin.close();
+    expect(flagged.statusCode).toBe(200);
+    expect((await me()).user.demo).toBe(true);
+
+    const res = await postSos(appOf(), { token, body: sosBody(ctxOf()) });
     expect(res.status).toBe(201);
     expect(res.body.status).toBe('received');
 

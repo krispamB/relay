@@ -36,14 +36,15 @@ export function createPromMetrics(): PromMetrics {
     });
   };
 
-  counter(METRICS.submissions, ['outcome']);
-  counter(METRICS.coreCalls, ['endpoint', 'result']);
-  counter(METRICS.rateLimited, ['rule']);
-  histogram(METRICS.coreLatency, ['endpoint']);
+  counter(METRICS.submissions, ['outcome', 'department']);
+  counter(METRICS.coreCalls, ['endpoint', 'result', 'department']);
+  counter(METRICS.rateLimited, ['rule', 'department']);
+  counter(METRICS.outOfCoverage, ['grid3_state']);
+  histogram(METRICS.coreLatency, ['endpoint', 'department']);
   histogram(METRICS.sosLatency, []);
-  gauge(METRICS.queueDepth, []);
-  gauge(METRICS.oldestQueuedAge, []);
-  gauge(METRICS.paused, []);
+  gauge(METRICS.queueDepth, ['department']);
+  gauge(METRICS.oldestQueuedAge, ['department']);
+  gauge(METRICS.paused, ['department']);
   counter(METRICS.authSignups, ['result']);
   counter(METRICS.authRefreshes, ['result']);
   counter(METRICS.authSignouts, ['result']);

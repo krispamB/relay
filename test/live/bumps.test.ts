@@ -16,7 +16,14 @@ import {
 } from '../../src/jobs/statusPoller.js';
 import { readSnapshot } from '../../src/live/read.js';
 import { getSubmission } from '../delivery/fixtures.js';
-import { closeTestDb, createTestContext, DEMO_INTAKE_CODE, resetDb, unusedCore } from '../helpers/context.js';
+import {
+  closeTestDb,
+  createTestContext,
+  DEMO_INTAKE_CODE,
+  resetDb,
+  setTestDepartmentState,
+  unusedCore,
+} from '../helpers/context.js';
 import { deliverToMock, insertSubmissionOn, insertUser, mockContext } from '../jobs/fixtures.js';
 
 let mock: RunningMockCore;
@@ -41,7 +48,7 @@ async function version(ctx: Ctx, id: string): Promise<number> {
 
 async function snapshot(ctx: Ctx, id: string) {
   const { user_id } = await getSubmission(ctx.db, id);
-  const snap = await readSnapshot(ctx.db, id, user_id, ctx.clock.now());
+  const snap = await readSnapshot(ctx.db, id, user_id, ctx.clock.now(), ctx.departments, ctx.intakes);
   if (!snap) throw new Error('no snapshot');
   return snap;
 }
@@ -87,7 +94,7 @@ describe('live_version: delivery', () => {
 
   it('an inline attempt while paused (→ failed, not sent) bumps', async () => {
     const ctx = mockContext(mock);
-    await ctx.db.updateTable('relay_state').set({ paused: true }).where('id', '=', 1).execute();
+    await setTestDepartmentState(ctx.db, { lifecycle: 'paused' });
     const userId = await insertUser(ctx.db, ctx.clock.now());
     const id = await insertSubmissionOn(ctx.db, userId, ctx.clock.now());
     expect(await attemptDelivery(ctx, id, { inline: true })).toBe('not_sent');

@@ -4,7 +4,7 @@
 |---|---|
 | **Status** | Agreed in a design review on 2026-11-22. Built on `feat/live-sos` (slices 1–9; work split in `live-sos-seams.md`). Not yet run against a real Core. |
 | **Replaces** | The device-token and attestation model of `app-api-contract.md` and `attestation-contract.md`, and email sign-in in `auth-contract.md`. |
-| **Core facts** | `sos-app-PRD.md` §15 (Core as of 2026-11-19) and the v4 OpenAPI document at `{RESGRID_API_BASE}/swagger/v4/swagger.json`. Where this plan and Core disagree, Core wins and this plan is fixed. |
+| **Core facts** | `sos-app-PRD.md` §15 (Core as of 2026-11-19) and the v4 OpenAPI document at `{coreBaseUrl}/swagger/v4/swagger.json`. Where this plan and Core disagree, Core wins and this plan is fixed. |
 
 The relay keeps doing what it does today (authenticate the caller, create a pending call in Core,
 track it), with four changes:
@@ -169,11 +169,13 @@ and deletes `recordings` rows with their submission (cascade, 30 days). Audio by
 
 - `submissions.live_watch_until` is set to `now + 60 s` on subscribe and on every heartbeat.
 - While it is in the future, the poller schedules `GetCall` for that SOS every 15 s, whatever its
-  status. When it lapses, the next poll falls back to the normal interval.
-- **Unit poll.** A new step in the poller. When at least one watched SOS is `dispatched`, and
-  `relay_state.units_next_poll_at` has passed, claim the step (advisory lock, like the received
-  batch), call `GetAllUnitStatuses` once, and in one transaction per affected SOS replace its rows in
-  `submission_units` and bump `live_version` if anything changed.
+  status. When it lapses, the next poll falls back to the normal interval. The relay claims each
+  `GetCall` on the submission row to enforce the 15 s floor across instances.
+- Each active department polls its own Core, including a separate `GetPendingCalls` batch.
+- **Unit poll.** When an active department has a watched, dispatched SOS, atomically advance
+  its `department_state.units_next_poll_at` if due and call its `GetAllUnitStatuses` once. For
+  each affected SOS, replace its `submission_units` rows and bump `live_version` if anything
+  changed, in one transaction.
 - `submission_units`: `submission_id`, `unit_key` (HMAC of the Core unit id, so the app can keep a
   marker without learning the id), `unit_type`, `status_text`, `lat`, `lon`, `status_at`. Rows are
   deleted when the SOS leaves `dispatched`.

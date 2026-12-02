@@ -4,7 +4,8 @@ import { ALERT_CODES } from '../../src/alerts.js';
 import { HOUR, MINUTE } from '../../src/clock.js';
 import { METRICS } from '../../src/metrics.js';
 import { ok, scriptedCore } from '../delivery/fixtures.js';
-import { closeTestDb, DEMO_INTAKE_CODE, resetDb } from '../helpers/context.js';
+import { closeTestDb, resetDb } from '../helpers/context.js';
+import { setDemoFlag } from '../helpers/seed.js';
 import { caller, closeAll, type Harness, harness, type postSos, submissionCount } from './helpers.js';
 
 let h: Harness | undefined;
@@ -153,19 +154,20 @@ describe('demo submissions are counted apart (PRD §6.3)', () => {
     const d = await caller(h);
     expect((await d.send()).status).toBe(201);
     await closeAll(h, d.user.id);
-    const demo = { intakeCode: DEMO_INTAKE_CODE };
-    expect((await d.send(demo)).status).toBe(201);
+    await setDemoFlag(h.ctx, d.user.id, true);
+    expect((await d.send()).status).toBe(201);
     await closeAll(h, d.user.id);
     // Each is now at its own limit.
     expect((await d.send()).status).toBe(429);
-    expect((await d.send(demo)).status).toBe(429);
+    await setDemoFlag(h.ctx, d.user.id, false);
+    expect((await d.send()).status).toBe(429);
   });
 
   it('the demo breaker trips on demo submissions only, with no alert or metric', async () => {
     h = await harness({ core: scriptedCore(ok()), limits: only({ intakeBreakerCount: 2 }) });
-    const demo = { intakeCode: DEMO_INTAKE_CODE };
-    for (let i = 0; i < 2; i++) expect((await (await caller(h)).send(demo)).status).toBe(201);
-    expect((await (await caller(h)).send(demo)).status).toBe(503);
+    const demo = async () => (await caller(h!, { demo: true })).send();
+    for (let i = 0; i < 2; i++) expect((await demo()).status).toBe(201);
+    expect((await demo()).status).toBe(503);
     expect(h.ctx.alerts.alerts).toEqual([]);
     expect(h.metrics.count(METRICS.rateLimited)).toBe(0);
     // The real intake still has its whole budget.

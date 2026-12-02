@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
+import { sanitizeAppVersion } from '../../src/appVersion.js';
 import { MINUTE } from '../../src/clock.js';
 import { buildSnapshot, type SnapshotInput } from '../../src/live/snapshot.js';
+
+describe('sanitizeAppVersion', () => {
+  it('accepts missing, empty, odd and long values without throwing', () => {
+    expect(sanitizeAppVersion(undefined)).toBeNull();
+    expect(sanitizeAppVersion('')).toBe('');
+    expect(sanitizeAppVersion('1.2\n\u0000beta')).toBe('1.2beta');
+    expect(sanitizeAppVersion('v'.repeat(100))).toBe('v'.repeat(64));
+  });
+});
 
 const NOW = new Date('2026-11-22T09:14:05.000Z');
 
@@ -20,6 +30,8 @@ function input(
       liveLat: null,
       liveLon: null,
       liveAt: null,
+      departmentName: 'Test Fire Service',
+      emergencyPhone: '112',
       ...submission,
     },
     recording: 'none',
@@ -56,6 +68,8 @@ describe('buildSnapshot', () => {
       receiptId: 'sos_01JTEST',
       reference: 'SOS-7KQ2',
       status: 'received',
+      departmentName: 'Test Fire Service',
+      emergencyPhone: '112',
       updatedAt: '2026-11-22T09:14:05.000Z',
       recording: { status: 'attached' },
       units: [],

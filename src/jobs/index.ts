@@ -12,7 +12,7 @@ export function buildJobs(ctx: AppContext): Job[] {
     createDeliveryWorker(ctx),
     createRecordingWorker(ctx),
     createStatusPoller(ctx),
-    createPolicyChecker(ctx),
+    ...ctx.departments.all.map((department) => createPolicyChecker(ctx, department)),
     createPurgeJob(ctx),
   ];
 }

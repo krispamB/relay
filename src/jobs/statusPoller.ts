@@ -5,19 +5,17 @@
  * 1. The 24-hour window (runs even while paused): a submission accepted 24 hours ago or more stops
  *    being polled, and one still `received` or `dispatched` is closed.
  * 2. Demo submissions move on their configured timetable (runs even while paused; never touches Core).
- * 3. Unless delivery is paused: one GetPendingCalls for every due `received` submission, with one
+ * 3. For each active department: one GetPendingCalls for its due `received` submissions, with one
  *    GetCall for each whose call has left the list; then a GetCall for each due `dispatched` (60 s)
  *    and `closed` (5 min) submission; then the unit poll step (src/jobs/unitPoller.ts).
  *
  * While the caller watches an SOS (`live_watch_until` in the future, src/live/watch.ts) its GetCall is
  * due every 15 s whatever its status; when the watch lapses the intervals above apply again.
  *
- * Scheduling lives in `next_poll_at`, so intervals hold across restarts. Rows are claimed by moving
- * `next_poll_at` to the next interval inside a short locking transaction, before Core is called, so a
- * second instance never polls the same row in the same interval. The claim also stamps
- * `last_poll_at`, and nothing schedules a read before `last_poll_at + 15 s`, so one call is never read
- * more often than every 15 s (Core's floor) whichever instance reads it. The result is then applied in its
- * own transaction, which re-reads the row and ignores the result if the row changed meanwhile.
+ * Scheduling lives in `next_poll_at`, so intervals hold across restarts. Each GetCall claims its
+ * row and stamps `last_poll_at` immediately before reading Core. The claim enforces a 15 s floor
+ * across instances even when another read in the batch took a long time. The result is applied in
+ * its own transaction and discarded if the row changed or another instance claimed it meanwhile.
  * Alerts are raised only after that transaction commits.
  */
 
@@ -29,9 +27,12 @@ import type { AppContext } from '../context.js';
 import type { CallStateResult } from '../core/types.js';
 import { type Db, isUniqueViolation } from '../db/index.js';
 import { OPEN_STATUSES, type Submission, type SubmissionStatus, type SubmissionUpdate } from '../db/types.js';
+import type { Department } from '../departments/registry.js';
+import { departmentField } from '../departments/registry.js';
+import { isDepartmentActive } from '../departments/state.js';
+import { safeError } from '../errors.js';
 import { bumpLiveVersion } from '../live/version.js';
 import { isWatched, WATCHED_INTERVAL_MS } from '../live/watch.js';
-import { getState } from '../state.js';
 import { pauseForAuth, safely } from './coreRead.js';
 import type { Job } from './runner.js';
 import { pollUnits } from './unitPoller.js';
@@ -61,7 +62,7 @@ export function coreStateCause(state: number): string {
 const BATCH = 50;
 /** Received rows covered by one GetPendingCalls. */
 const RECEIVED_BATCH = 500;
-/** Serialises the received-batch claim across instances, so GetPendingCalls stays >= 15 s apart. */
+/** Advisory-lock namespace for received-batch claims. */
 const RECEIVED_CLAIM_LOCK = 0x534f_5301;
 
 type PolledStatus = 'received' | 'dispatched' | 'closed';
@@ -93,6 +94,7 @@ const ROW_COLUMNS = [
   'status',
   'is_demo',
   'core_call_id',
+  'department_id',
   'core_state',
   'user_id',
   'phone_hash',
@@ -120,14 +122,23 @@ export async function runStatusPollerPass(ctx: AppContext): Promise<void> {
   await closeExpiredWindows(ctx);
   await advanceDemo(ctx);
 
-  // PRD §8.4: while paused, no Core calls of any kind.
-  if ((await getState(ctx.db)).paused) return;
+  await Promise.all(
+    ctx.departments.all.map((department) =>
+      pollDepartment(ctx, department).catch((err) => {
+        ctx.log.error({ department: department.id, error: safeError(err) }, 'department polling failed');
+      }),
+    ),
+  );
+}
+
+async function pollDepartment(ctx: AppContext, department: Department): Promise<void> {
+  if (!(await isDepartmentActive(ctx.db, department.id))) return;
   const pass: PassState = { keyConfirmed: false, stop: false };
-  await pollReceived(ctx, pass);
+  await pollReceived(ctx, department, pass);
   if (pass.stop) return;
-  await pollDispatchedAndClosed(ctx, pass);
+  await pollDispatchedAndClosed(ctx, department, pass);
   if (pass.stop) return;
-  await pollUnits(ctx, pass);
+  await pollUnits(ctx, department);
 }
 
 function ids(row: Pick<Row, 'id' | 'reference'>): { receiptId: string; reference: string } {
@@ -276,67 +287,61 @@ async function advanceDemo(ctx: AppContext): Promise<void> {
 // 3. Core reads
 // ---------------------------------------------------------------------------------------------
 
-async function pollReceived(ctx: AppContext, pass: PassState): Promise<void> {
+function receivedWithinWindow(db: Db, departmentId: string, now: Date) {
+  return db
+    .selectFrom('submissions')
+    .where('status', '=', 'received')
+    .where('is_demo', '=', false)
+    .where('department_id', '=', departmentId)
+    .where('accepted_at', '>', addMs(now, -STATUS_WINDOW_MS));
+}
+
+async function pollReceived(ctx: AppContext, department: Department, pass: PassState): Promise<void> {
+  const now = ctx.clock.now();
+  const due = await receivedWithinWindow(ctx.db, department.id, now)
+    .select('id')
+    .where('next_poll_at', '<=', now)
+    .limit(1)
+    .executeTakeFirst();
+  if (!due) return;
+
   const claimed = await ctx.db.transaction().execute(async (trx) => {
-    await sql`SELECT pg_advisory_xact_lock(${RECEIVED_CLAIM_LOCK}::bigint)`.execute(trx);
+    await sql`SELECT pg_advisory_xact_lock(${RECEIVED_CLAIM_LOCK}::int, hashtext(${department.id}))`.execute(
+      trx,
+    );
     const now = ctx.clock.now();
-    const windowStart = new Date(now.getTime() - STATUS_WINDOW_MS);
-    const anyDue = await trx
-      .selectFrom('submissions')
-      .select('id')
-      .where('status', '=', 'received')
-      .where('is_demo', '=', false)
-      .where('next_poll_at', '<=', now)
-      .where('accepted_at', '>', windowStart)
-      .limit(1)
-      .executeTakeFirst();
-    if (!anyDue) return [];
+    const received = receivedWithinWindow(trx, department.id, now);
+    const stillDue = await received.select('id').where('next_poll_at', '<=', now).limit(1).executeTakeFirst();
+    if (!stillDue) return [];
     // Also take the rows that would fall due before the next batch: one GetPendingCalls covers them
     // all, and keeping every received row on the same 15 s beat keeps GetPendingCalls >= 15 s apart.
-    const rows = await trx
-      .selectFrom('submissions')
-      .select(ROW_COLUMNS)
-      .where('status', '=', 'received')
-      .where('is_demo', '=', false)
+    const rows = await received
+      .select(['id', 'reference', 'status', 'core_call_id'])
       .where('next_poll_at', '<=', addMs(now, RECEIVED_INTERVAL_MS))
-      .where('accepted_at', '>', windowStart)
       .orderBy('next_poll_at')
       .limit(RECEIVED_BATCH)
       .forUpdate()
       .skipLocked()
       .execute();
-    if (rows.length === 0) return [];
+    if (rows.length === 0 || !(await isDepartmentActive(trx, department.id))) return [];
+    const next = addMs(now, RECEIVED_INTERVAL_MS);
     await trx
       .updateTable('submissions')
-      .set({ next_poll_at: addMs(now, RECEIVED_INTERVAL_MS) })
+      .set({ next_poll_at: next })
       .where(
         'id',
         'in',
         rows.map((r) => r.id),
       )
       .execute();
-    // A row claimed early (due within the next 15 s) may have been read under 15 s ago, e.g. by a
-    // GetCall that moved it back to received. It shares this GetPendingCalls but gets no GetCall now.
-    const readable = rows.filter((r) => readableAt(r.last_poll_at, now));
-    if (readable.length > 0) {
-      await trx
-        .updateTable('submissions')
-        .set({ last_poll_at: now })
-        .where(
-          'id',
-          'in',
-          readable.map((r) => r.id),
-        )
-        .execute();
-    }
-    return rows.map((r) => ({ ...r, readable: readableAt(r.last_poll_at, now) }));
+    return rows.map((r) => ({ ...r, next_poll_at: next }));
   });
   if (claimed.length === 0) return;
 
-  const res = await safely(ctx, () => ctx.core.getPendingCalls());
+  const res = await safely(ctx, () => department.core.getPendingCalls());
   if (res.kind === 'auth') {
     // GetPendingCalls takes no id, so a 401 or 403 here can only mean the key.
-    await pauseForAuth(ctx, `Core returned ${res.httpStatus} on GetPendingCalls`);
+    await pauseForAuth(ctx, department.id, `Core returned ${res.httpStatus} on GetPendingCalls`);
     pass.stop = true;
     return;
   }
@@ -356,70 +361,88 @@ async function pollReceived(ctx: AppContext, pass: PassState): Promise<void> {
     }
     // Still in the pending list: still received. Nothing to read, nothing to write.
     if (pending.has(row.core_call_id)) continue;
-    if (!row.readable) {
-      ctx.log.info(ids(row), 'call left the pending list; read under 15 s ago, GetCall at the next interval');
-      continue;
-    }
-    await pollOne(ctx, pass, row);
+    await pollOne(ctx, department, pass, row);
     if (pass.stop) return;
   }
 }
 
-async function pollDispatchedAndClosed(ctx: AppContext, pass: PassState): Promise<void> {
-  const claimed = await ctx.db.transaction().execute(async (trx) => {
-    const now = ctx.clock.now();
-    const rows = await trx
-      .selectFrom('submissions')
-      .select(ROW_COLUMNS)
-      .where('status', 'in', ['dispatched', 'closed'])
-      .where('is_demo', '=', false)
-      .where('next_poll_at', '<=', now)
-      .where('accepted_at', '>', new Date(now.getTime() - STATUS_WINDOW_MS))
-      // Belt and braces: nothing schedules a read this early, but the floor must hold regardless.
-      .where((eb) =>
-        eb.or([
-          eb('last_poll_at', 'is', null),
-          eb('last_poll_at', '<=', new Date(now.getTime() - WATCHED_INTERVAL_MS)),
-        ]),
-      )
-      .orderBy('next_poll_at')
-      .limit(BATCH)
-      .forUpdate()
-      .skipLocked()
-      .execute();
-    // Rows due at the same time are scheduled with one UPDATE.
-    const byNext = new Map<number, string[]>();
-    for (const r of rows) {
-      const at = nextPollAt(r.status as PolledStatus, r.live_watch_until, now).getTime();
-      byNext.set(at, [...(byNext.get(at) ?? []), r.id]);
-    }
-    for (const [at, of] of byNext) {
-      await trx
-        .updateTable('submissions')
-        .set({ next_poll_at: new Date(at), last_poll_at: now })
-        .where('id', 'in', of)
-        .execute();
-    }
-    return rows;
-  });
+type CallCandidate = Pick<Row, 'id' | 'status' | 'next_poll_at'>;
 
-  for (const row of claimed) {
-    if (row.core_call_id === null) {
-      ctx.log.error(ids(row), 'submission has no Core call id; cannot poll');
-      continue;
-    }
-    await pollOne(ctx, pass, row);
+async function pollDispatchedAndClosed(
+  ctx: AppContext,
+  department: Department,
+  pass: PassState,
+): Promise<void> {
+  const now = ctx.clock.now();
+  const due = await ctx.db
+    .selectFrom('submissions')
+    .select(['id', 'status', 'next_poll_at'])
+    .where('status', 'in', ['dispatched', 'closed'])
+    .where('is_demo', '=', false)
+    .where('department_id', '=', department.id)
+    .where('next_poll_at', '<=', now)
+    .where('accepted_at', '>', new Date(now.getTime() - STATUS_WINDOW_MS))
+    .where((eb) =>
+      eb.or([eb('last_poll_at', 'is', null), eb('last_poll_at', '<=', addMs(now, -WATCHED_INTERVAL_MS))]),
+    )
+    .orderBy('next_poll_at')
+    .limit(BATCH)
+    .execute();
+
+  for (const candidate of due) {
+    await pollOne(ctx, department, pass, candidate);
     if (pass.stop) return;
   }
+}
+
+async function claimCall(
+  ctx: AppContext,
+  departmentId: string,
+  candidate: CallCandidate,
+): Promise<Row | undefined> {
+  return ctx.db.transaction().execute(async (trx) => {
+    const row = await trx
+      .selectFrom('submissions')
+      .select(ROW_COLUMNS)
+      .where('id', '=', candidate.id)
+      .where('department_id', '=', departmentId)
+      .where('is_demo', '=', false)
+      .where('status', '=', candidate.status)
+      .forUpdate()
+      .skipLocked()
+      .executeTakeFirst();
+    if (!row || row.next_poll_at === null || !(await isDepartmentActive(trx, departmentId))) return;
+    const now = ctx.clock.now();
+    if (pastWindow(row.accepted_at, now) || !readableAt(row.last_poll_at, now)) return;
+    // A received call is eligible only for the pending batch that found it missing.
+    let next = row.next_poll_at;
+    if (row.status === 'received') {
+      if (next.getTime() !== candidate.next_poll_at?.getTime()) return;
+    } else {
+      if (next > now) return;
+      next = nextPollAt(row.status as PolledStatus, row.live_watch_until, now);
+    }
+    await trx
+      .updateTable('submissions')
+      .set({ next_poll_at: next, last_poll_at: now })
+      .where('id', '=', row.id)
+      .execute();
+    return { ...row, last_poll_at: now };
+  });
 }
 
 /**
  * integration.md §5.1: a 401 from GetCall may only mean the call belongs to another department.
  * Returns 'good' when GetNewCallFieldPolicy works (once per pass), 'bad' when it is also refused.
  */
-async function confirmKey(ctx: AppContext, pass: PassState): Promise<'good' | 'bad' | 'unknown'> {
+async function confirmKey(
+  ctx: AppContext,
+  department: Department,
+  pass: PassState,
+): Promise<'good' | 'bad' | 'unknown'> {
   if (pass.keyConfirmed) return 'good';
-  const res = await safely(ctx, () => ctx.core.getFieldPolicy());
+  if (!(await isDepartmentActive(ctx.db, department.id))) return 'unknown';
+  const res = await safely(ctx, () => department.core.getFieldPolicy());
   if (res.kind === 'ok') {
     pass.keyConfirmed = true;
     return 'good';
@@ -427,13 +450,28 @@ async function confirmKey(ctx: AppContext, pass: PassState): Promise<'good' | 'b
   return res.kind === 'auth' ? 'bad' : 'unknown';
 }
 
-async function pollOne(ctx: AppContext, pass: PassState, row: Row): Promise<void> {
-  const callId = row.core_call_id as string;
-  const res = await safely(ctx, () => ctx.core.getCall(callId));
+async function pollOne(
+  ctx: AppContext,
+  department: Department,
+  pass: PassState,
+  candidate: CallCandidate,
+): Promise<void> {
+  const row = await claimCall(ctx, department.id, candidate);
+  if (!row) return;
+  if (row.core_call_id === null) {
+    ctx.log.error(ids(row), 'submission has no Core call id; cannot poll');
+    return;
+  }
+  const callId = row.core_call_id;
+  const res = await safely(ctx, () => department.core.getCall(callId));
   if (res.kind === 'auth') {
-    const key = await confirmKey(ctx, pass);
+    const key = await confirmKey(ctx, department, pass);
     if (key === 'bad') {
-      await pauseForAuth(ctx, `Core returned ${res.httpStatus} on GetCall and on GetNewCallFieldPolicy`);
+      await pauseForAuth(
+        ctx,
+        department.id,
+        `Core returned ${res.httpStatus} on GetCall and on GetNewCallFieldPolicy`,
+      );
       pass.stop = true;
     } else if (key === 'good') {
       ctx.log.warn(
@@ -493,6 +531,7 @@ async function applyCallState(ctx: AppContext, claimed: Row, result: CallStateRe
     if (
       !row ||
       row.status !== claimed.status ||
+      row.last_poll_at?.getTime() !== claimed.last_poll_at?.getTime() ||
       row.next_poll_at === null ||
       pastWindow(row.accepted_at, now)
     ) {
@@ -581,6 +620,7 @@ async function applyCallState(ctx: AppContext, claimed: Row, result: CallStateRe
       await ctx.alerts.raise({
         severity: 'warning',
         code: ALERT_CODES.unknownCallState,
+        ...departmentField(applied.row.department_id),
         message: `Core reported ${shown} for SOS ${applied.row.reference}; its status stays ${applied.row.status}`,
         ...ids(applied.row),
       });

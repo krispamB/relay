@@ -3,6 +3,7 @@ import { performance } from 'node:perf_hooks';
 import { sql } from 'kysely';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { phoneHash } from '../../src/crypto.js';
+import { createRoutingConfig } from '../../src/departments/route.js';
 import { resetSosBudget, setSosBudget } from '../../src/sos/budget.js';
 import {
   IDEMPOTENCY_CONSTRAINT,
@@ -12,7 +13,13 @@ import {
 } from '../../src/sos/persist.js';
 import { validateContent, validateStatic } from '../../src/sos/validate.js';
 import { getSubmission, ok, scriptedCore } from '../delivery/fixtures.js';
-import { closeTestDb, resetDb, TEST_INTAKE_CODE, unusedCore } from '../helpers/context.js';
+import {
+  closeTestDb,
+  resetDb,
+  TEST_DEPARTMENT_ID,
+  TEST_INTAKE_CODE,
+  unusedCore,
+} from '../helpers/context.js';
 import { seedUser } from '../helpers/seed.js';
 import {
   ADDRESS,
@@ -96,11 +103,9 @@ describe('concurrency (PRD §8.3, AC3, AC7)', () => {
     h = await harness();
     const ctx = h.ctx;
     const { user } = await seedUser(ctx, { phone: PHONE });
-    const intake = ctx.intakes.get(TEST_INTAKE_CODE)!;
+    const routing = createRoutingConfig(ctx.departments.all.map((d) => d.definition));
     const key = randomUUID();
-    const content = validateContent(validateStatic(sosBody(ctx) as never), ctx.clock.now(), {
-      requiredLocation: false,
-    });
+    const content = validateContent(validateStatic(sosBody(ctx) as never, false), ctx.clock.now(), false);
     const now = ctx.clock.now();
 
     let release!: () => void;
@@ -119,6 +124,7 @@ describe('concurrency (PRD §8.3, AC3, AC7)', () => {
           user_id: user.id,
           idempotency_key: sameKey ? key : randomUUID(),
           intake_code: TEST_INTAKE_CODE,
+          department_id: TEST_DEPARTMENT_ID,
           reference: 'SOS-WWWW',
           status: 'queued',
           nature_label: 'SOS',
@@ -138,7 +144,7 @@ describe('concurrency (PRD §8.3, AC3, AC7)', () => {
       phone: PHONE,
       phoneHash: phoneHash(ctx.config.phoneHashSecret, PHONE),
       idempotencyKey: key,
-      intake,
+      intake: { code: TEST_INTAKE_CODE, demo: false, routing },
       content,
       natureLabel: ctx.config.sosNatureText,
       ip: '203.0.113.7',
@@ -167,8 +173,9 @@ describe('time budget (PRD §8.1, AC2)', () => {
   });
 
   it('a slow Core yields 202 queued well within the budget', async () => {
-    // Scaled down 20x so the test waits milliseconds: 7.5 s → 375 ms, 6 s → 300 ms.
-    setSosBudget({ totalMs: 375, maxInlineMs: 300, reserveMs: 15, minInlineMs: 25 });
+    // Give emulated PostGIS time to route and persist the SOS while keeping Core's deadline short.
+    const totalMs = 2000;
+    setSosBudget({ totalMs, maxInlineMs: 300, reserveMs: 15, minInlineMs: 25 });
     const core = slowCore(5000);
     h = await harness({ core });
     const d = await caller(h);
@@ -177,7 +184,7 @@ describe('time budget (PRD §8.1, AC2)', () => {
     const elapsed = performance.now() - started;
     expect(res.status).toBe(202);
     expect(res.body.status).toBe('queued');
-    expect(elapsed).toBeLessThan(375 + 200);
+    expect(elapsed).toBeLessThan(totalMs + 200);
     expect(core.calls[0]!.timeoutMs).toBeLessThanOrEqual(300);
     const row = await getSubmission(h.ctx.db, res.body.receiptId);
     expect(row).toMatchObject({ status: 'queued', attempts: 1 });

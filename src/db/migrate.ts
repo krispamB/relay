@@ -18,13 +18,18 @@ async function findMigrationsDir(): Promise<string> {
   throw new Error('migrations directory not found');
 }
 
-/** Applies pending .sql files in name order, each in its own transaction, under an advisory lock. */
+/** Applies pending .sql files in name order (up to and including `opts.upTo`), each in its own transaction, under an advisory lock. */
 export async function migrate(
   connectionString: string,
   log: (msg: string) => void = () => {},
+  opts: { upTo?: string } = {},
 ): Promise<void> {
   const dir = await findMigrationsDir();
-  const files = (await readdir(dir)).filter((f) => f.endsWith('.sql')).sort();
+  const files = (await readdir(dir))
+    .filter((f) => f.endsWith('.sql'))
+    .sort()
+    // For tests of a migration against data written by the schema before it.
+    .filter((f) => opts.upTo === undefined || f <= opts.upTo);
   const client = new pg.Client({ connectionString });
   await client.connect();
   try {

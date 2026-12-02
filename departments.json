@@ -1,0 +1,24 @@
+[
+  {
+    "id": "bayelsa",
+    "displayName": "Bayelsa 911",
+    "emergencyPhone": "+15555550100",
+    "coreBaseUrl": "https://api.resgrid.example",
+    "apiKeyEnv": "BAYELSA_CORE_API_KEY",
+    "apiKeyExpiresOn": "2030-01-01",
+    "callTypeName": "SOS",
+    "priorityId": 1,
+    "geometry": { "grid3State": "BY" }
+  },
+  {
+    "id": "fct",
+    "displayName": "Abuja 911",
+    "emergencyPhone": "+15555550220",
+    "coreBaseUrl": "http://mock-core:4010",
+    "apiKeyEnv": "ABUJA_CORE_API_KEY",
+    "apiKeyExpiresOn": "2030-01-01",
+    "callTypeName": "Public SOS",
+    "priorityId": 3,
+    "geometry": { "grid3State": "FC" }
+  }
+]

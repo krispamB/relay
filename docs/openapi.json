@@ -15,6 +15,151 @@
     "schemas": {}
   },
   "paths": {
+    "/v1/coverage": {
+      "get": {
+        "operationId": "getCoverage",
+        "summary": "The areas where an SOS can be taken, for the app to check on the phone.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "header",
+            "name": "if-none-match",
+            "required": false,
+            "description": "The ETag of the bundle the app holds."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "version",
+                    "generatedAt",
+                    "fallbackPhone",
+                    "departments"
+                  ],
+                  "properties": {
+                    "version": {
+                      "description": "Content hash. Also the ETag, in quotes.",
+                      "type": "string"
+                    },
+                    "generatedAt": {
+                      "format": "date-time",
+                      "description": "When the relay built this bundle. Not part of the version.",
+                      "type": "string"
+                    },
+                    "fallbackPhone": {
+                      "description": "The number to offer outside every covered area.",
+                      "type": "string"
+                    },
+                    "departments": {
+                      "description": "Active departments only, ordered by id.",
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "displayName",
+                          "emergencyPhone",
+                          "geometry"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "displayName": {
+                            "type": "string"
+                          },
+                          "emergencyPhone": {
+                            "type": "string"
+                          },
+                          "geometry": {
+                            "description": "GeoJSON MultiPolygon, simplified to about 150 m.",
+                            "type": "object",
+                            "required": [
+                              "type",
+                              "coordinates"
+                            ],
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "enum": [
+                                  "MultiPolygon"
+                                ]
+                              },
+                              "coordinates": {
+                                "type": "array",
+                                "items": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "array",
+                                    "items": {
+                                      "minItems": 2,
+                                      "maxItems": 2,
+                                      "description": "[longitude, latitude] in degrees (WGS 84).",
+                                      "type": "array",
+                                      "items": {
+                                        "type": "number"
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The bundle named by If-None-Match is current. No body."
+          },
+          "429": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "retryAfterSeconds": {
+                          "minimum": 1,
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/intake/{intakeCode}": {
       "get": {
         "operationId": "getIntake",
@@ -219,7 +364,7 @@
         "tags": [
           "sos"
         ],
-        "description": "One tap: the body names the intake and where the caller is; the name and callback number are the account's. Order of checks: access token (401), user block (403), headers and body (400), intake (404/410), replay of the same Idempotency-Key (201/202), open SOS (409), phone block (403), rate limits (429, or 503 for the whole-intake breaker), availability (503), then persist and deliver. A 503 can also come after the SOS was saved, when Core refuses the relay's API key or delivery is paused before the inline attempt: the SOS is then marked failed, will never be delivered, and a replay of the same Idempotency-Key returns 201 `failed`.",
+        "description": "The relay routes a real SOS by location. The name and callback number come from the account. A demo account's SOS (`demo` on GET /v1/me) always goes to the demo intake: no routing, never sent to dispatch. Order of checks: access token (401), user block (403), headers and body (400), demo intake (410), replay (201/202), open SOS (409), usable location (400), phone block (403), coverage (422), rate limits (429, or 503 for the breaker), department availability (503), then persist and deliver. A 503 can also come after the SOS was saved, when Core refuses the relay's API key or delivery is paused before the inline attempt: the SOS is then marked failed, will never be delivered, and a replay of the same Idempotency-Key returns 201 `failed`.",
         "requestBody": {
           "required": true,
           "content": {
@@ -227,18 +372,16 @@
               "schema": {
                 "additionalProperties": false,
                 "type": "object",
-                "required": [
-                  "intakeCode"
-                ],
                 "properties": {
                   "intakeCode": {
                     "minLength": 1,
                     "maxLength": 64,
+                    "description": "Accepted from old clients and ignored. The account alone decides whether an SOS is a demo.",
                     "type": "string"
                   },
                   "location": {
                     "additionalProperties": false,
-                    "description": "A location that is out of range, 0,0, stale or in the future is dropped when an address is given, and is a 400 otherwise.",
+                    "description": "Real SOS requires a usable fix. Demo SOS may use an address when the fix is unusable.",
                     "type": "object",
                     "required": [
                       "lat",
@@ -256,12 +399,12 @@
                         "type": "number"
                       },
                       "accuracyM": {
-                        "description": "Horizontal accuracy in metres.",
+                        "description": "Horizontal accuracy in metres. If omitted, the routing margin is zero.",
                         "type": "number"
                       },
                       "capturedAt": {
                         "format": "date-time",
-                        "description": "When the fix was taken (RFC 3339). At most 10 minutes old and not in the future.",
+                        "description": "When the fix was taken (RFC 3339). At most 10 minutes old, with 30 seconds of clock skew allowed.",
                         "type": "string"
                       },
                       "source": {
@@ -289,7 +432,7 @@
                     }
                   },
                   "address": {
-                    "description": "Up to 500 characters after sanitising. Required when there is no usable location.",
+                    "description": "Up to 500 characters after sanitising. Optional dispatcher text for real SOS. A demo SOS may send an address on its own.",
                     "type": "string"
                   }
                 }
@@ -446,11 +589,11 @@
             }
           },
           "400": {
-            "description": "Headers or body not valid. Do not retry.",
+            "description": "Invalid headers or body, including a missing (`location_required`) or unusable (`location_invalid`) real SOS location.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Headers or body not valid. Do not retry.",
+                  "description": "Invalid headers or body, including a missing (`location_required`) or unusable (`location_invalid`) real SOS location.",
                   "type": "object",
                   "required": [
                     "error"
@@ -521,41 +664,6 @@
               "application/json": {
                 "schema": {
                   "description": "Not allowed. No reason is given.",
-                  "type": "object",
-                  "required": [
-                    "error"
-                  ],
-                  "properties": {
-                    "error": {
-                      "type": "object",
-                      "required": [
-                        "code",
-                        "message"
-                      ],
-                      "properties": {
-                        "code": {
-                          "type": "string"
-                        },
-                        "message": {
-                          "type": "string"
-                        },
-                        "retryAfterSeconds": {
-                          "minimum": 1,
-                          "type": "integer"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Unknown intake.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "Unknown intake.",
                   "type": "object",
                   "required": [
                     "error"
@@ -671,11 +779,11 @@
             }
           },
           "410": {
-            "description": "Intake disabled.",
+            "description": "Demo account only: the demo intake is switched off or not configured.",
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Intake disabled.",
+                  "description": "Demo account only: the demo intake is switched off or not configured.",
                   "type": "object",
                   "required": [
                     "error"
@@ -699,6 +807,45 @@
                           "type": "integer"
                         }
                       }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Out of coverage (`out_of_coverage`). The SOS was not saved. Show the fallback phone number.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Out of coverage (`out_of_coverage`). The SOS was not saved. Show the fallback phone number.",
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "fallbackPhone"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "retryAfterSeconds": {
+                          "minimum": 1,
+                          "type": "integer"
+                        }
+                      }
+                    },
+                    "fallbackPhone": {
+                      "type": "string"
                     }
                   }
                 }
@@ -811,6 +958,8 @@
                     "receiptId",
                     "reference",
                     "status",
+                    "departmentName",
+                    "emergencyPhone",
                     "updatedAt",
                     "recording",
                     "units"
@@ -865,6 +1014,12 @@
                           ]
                         }
                       ]
+                    },
+                    "departmentName": {
+                      "type": "string"
+                    },
+                    "emergencyPhone": {
+                      "type": "string"
                     },
                     "updatedAt": {
                       "format": "date-time",
@@ -2725,7 +2880,8 @@
                         "fullName",
                         "phone",
                         "phoneVerified",
-                        "createdAt"
+                        "createdAt",
+                        "demo"
                       ],
                       "properties": {
                         "id": {
@@ -2747,6 +2903,10 @@
                         "createdAt": {
                           "format": "date-time",
                           "type": "string"
+                        },
+                        "demo": {
+                          "description": "Operator-set demo account: every SOS goes to the demo intake and no help comes. The app skips the coverage check and shows a permanent demo banner.",
+                          "type": "boolean"
                         }
                       }
                     }

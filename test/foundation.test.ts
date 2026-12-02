@@ -4,18 +4,25 @@ import { DAY } from '../src/clock.js';
 import { ConfigError, loadConfig } from '../src/config.js';
 import { safeEqual } from '../src/crypto.js';
 import { isUniqueViolation } from '../src/db/index.js';
+import {
+  getDepartmentState,
+  pauseDelivery,
+  recordCheck,
+  resumeDelivery,
+  unavailableReason,
+} from '../src/departments/state.js';
 import { newReceiptId, newReference, RECEIPT_ID_PATTERN, REFERENCE_ALPHABET } from '../src/ids.js';
 import { parseIntakes } from '../src/intakes.js';
-import { getState, pauseDelivery, recordCheck, resumeDelivery, unavailableReason } from '../src/state.js';
-import { closeTestDb, createTestContext, markHealthy, resetDb } from './helpers/context.js';
+import {
+  closeTestDb,
+  createTestContext,
+  markHealthy,
+  resetDb,
+  TEST_DEPARTMENT_ID,
+} from './helpers/context.js';
 
 const baseEnv = {
   DATABASE_URL: 'postgres://x',
-  RESGRID_API_BASE: 'https://core.example.org/',
-  RESGRID_API_KEY: `rgk_AbCdEfGh_${'s'.repeat(43)}`,
-  RESGRID_API_KEY_EXPIRES_ON: '2028-01-01',
-  RESGRID_CALL_TYPE_NAME: 'Public SOS',
-  RESGRID_PRIORITY_ID: '3',
   INTAKES_FILE: './intakes.json',
   PHONE_HASH_SECRET: 'b'.repeat(32),
   ADMIN_TOKEN: 'c'.repeat(32),
@@ -25,15 +32,25 @@ const baseEnv = {
 describe('config', () => {
   it('loads a valid environment with defaults', () => {
     const c = loadConfig(baseEnv);
-    expect(c.resgrid.apiBase).toBe('https://core.example.org');
+    expect(c.departmentsFile).toBe('departments.json');
+    expect(c.maxMarginM).toBe(2000);
+    expect(c.fallbackEmergencyPhone).toBe('112');
+    expect(c).not.toHaveProperty('resgrid');
     expect(c.limits.sosPerUserPer24h).toBe(3);
     expect(c.sosNatureText).toBe('SOS – caller recording to follow');
     expect(c.host).toBe('::');
   });
 
+  it('reads the location routing overrides', () => {
+    const c = loadConfig({ ...baseEnv, MAX_MARGIN_M: '0', FALLBACK_EMERGENCY_PHONE: '999' });
+    expect(c.maxMarginM).toBe(0);
+    expect(c.fallbackEmergencyPhone).toBe('999');
+    expect(() => loadConfig({ ...baseEnv, MAX_MARGIN_M: '-1' })).toThrow(/MAX_MARGIN_M/);
+  });
+
   it('lists every problem at once', () => {
     try {
-      loadConfig({ ...baseEnv, RESGRID_API_KEY: 'nope', ADMIN_TOKEN: 'short', RESGRID_PRIORITY_ID: 'x' });
+      loadConfig({ ...baseEnv, PORT: 'x', ADMIN_TOKEN: 'short', ALERT_WEBHOOK_URL: 'ftp://nope' });
       expect.unreachable();
     } catch (err) {
       expect(err).toBeInstanceOf(ConfigError);
@@ -150,30 +167,38 @@ describe('database-backed foundation', () => {
 
   it('tracks pause and availability', async () => {
     const ctx = createTestContext();
-    expect(unavailableReason(await getState(ctx.db), ctx.clock.now())).toBe('unverified');
+    expect(unavailableReason(await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID), ctx.clock.now())).toBe(
+      'unverified',
+    );
     await markHealthy(ctx);
-    expect(unavailableReason(await getState(ctx.db), ctx.clock.now())).toBeUndefined();
+    expect(
+      unavailableReason(await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID), ctx.clock.now()),
+    ).toBeUndefined();
 
-    expect(await pauseDelivery(ctx.db, ctx.clock.now(), 'Core returned 401')).toBe(true);
-    expect(await pauseDelivery(ctx.db, ctx.clock.now(), 'again')).toBe(false);
-    expect(unavailableReason(await getState(ctx.db), ctx.clock.now())).toBe('paused');
-    await resumeDelivery(ctx.db);
+    expect(await pauseDelivery(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), 'Core returned 401')).toBe(true);
+    expect(await pauseDelivery(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), 'again')).toBe(false);
+    expect(unavailableReason(await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID), ctx.clock.now())).toBe(
+      'paused',
+    );
+    await resumeDelivery(ctx.db, TEST_DEPARTMENT_ID);
 
-    await recordCheck(ctx.db, ctx.clock.now(), {
+    await recordCheck(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), {
       status: 'unhealthy',
       detail: 'what3words required',
       required: { location: true, address: false, name: false },
     });
-    const s = await getState(ctx.db);
+    const s = await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID);
     expect(unavailableReason(s, ctx.clock.now())).toBe('unhealthy');
     expect(s.required_location).toBe(true);
 
-    await recordCheck(ctx.db, ctx.clock.now(), {
+    await recordCheck(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), {
       status: 'ok',
       required: { location: false, address: false, name: false },
     });
     ctx.clock.advance(DAY + 1);
-    expect(unavailableReason(await getState(ctx.db), ctx.clock.now())).toBe('unverified');
+    expect(unavailableReason(await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID), ctx.clock.now())).toBe(
+      'unverified',
+    );
   });
 
   it('enforces one open submission per user and one row per idempotency key', async () => {
@@ -195,6 +220,7 @@ describe('database-backed foundation', () => {
       user_id: 'usr_1',
       idempotency_key: key,
       intake_code: 'TEST-DEPT',
+      department_id: TEST_DEPARTMENT_ID,
       reference,
       status: 'queued' as const,
       nature_label: 'SOS – caller recording to follow',

@@ -20,7 +20,7 @@ const ErrorResponse = Type.Object({
 const receiptIdRe = new RegExp(RECEIPT_ID_PATTERN);
 
 /**
- * PRD §7.5; docs/live-sos-plan.md §3.3. Reads the database only; never touches ctx.core.
+ * PRD §7.5; docs/live-sos-plan.md §3.3. Reads the database only; never touches Core.
  * Returns the same live snapshot as the socket (plan §5.3, src/live/read.ts).
  * Authenticated by the owner's access token. Someone else's receipt is the same 404 as an unknown
  * one, so receipt ids cannot be probed.
@@ -55,7 +55,14 @@ export async function statusRoutes(app: PublicApp, ctx: AppContext): Promise<voi
       if (!receiptIdRe.test(receiptId)) throw errors.notFound();
 
       // One read for existence and ownership: another user's SOS is not found.
-      const snapshot = await readSnapshot(ctx.db, receiptId, caller.userId, ctx.clock.now());
+      const snapshot = await readSnapshot(
+        ctx.db,
+        receiptId,
+        caller.userId,
+        ctx.clock.now(),
+        ctx.departments,
+        ctx.intakes,
+      );
       if (!snapshot) throw errors.notFound();
 
       // Only the owner reaches the limiter, so a stranger cannot use up someone else's allowance.

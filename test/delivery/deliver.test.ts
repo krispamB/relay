@@ -3,8 +3,16 @@ import { ALERT_CODES } from '../../src/alerts.js';
 import { MINUTE } from '../../src/clock.js';
 import { attemptDelivery, failIfPausedInline } from '../../src/delivery/deliver.js';
 import { PLACEHOLDER_ADDRESS, PLACEHOLDER_NAME } from '../../src/delivery/mapping.js';
-import { getState, pauseDelivery } from '../../src/state.js';
-import { closeTestDb, createTestContext, resetDb, unusedCore } from '../helpers/context.js';
+import { getDepartmentState, pauseDelivery } from '../../src/departments/state.js';
+import {
+  closeTestDb,
+  createTestContext,
+  resetDb,
+  setTestCore,
+  setTestDepartmentState,
+  TEST_DEPARTMENT_ID,
+  unusedCore,
+} from '../helpers/context.js';
 import {
   eventsFor,
   getSubmission,
@@ -100,8 +108,8 @@ describe('attemptDelivery outcomes (PRD §8.1)', () => {
       expect(await attemptDelivery(ctx, a)).toBe('queued');
       expect((await getSubmission(ctx.db, a)).status).toBe('queued');
       expect(await eventsFor(ctx.db, a)).toEqual([]);
-      const state = await getState(ctx.db);
-      expect(state.paused).toBe(true);
+      const state = await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID);
+      expect(state.lifecycle).toBe('paused');
       expect(state.paused_reason).toContain(String(status));
       expect(ctx.alerts.alerts).toMatchObject([{ severity: 'critical', code: ALERT_CODES.deliveryPaused }]);
     },
@@ -111,10 +119,13 @@ describe('attemptDelivery outcomes (PRD §8.1)', () => {
     const { ctx } = setup(scriptedCore({ kind: 'auth', httpStatus: 401 }));
     const id = await insertSubmission(ctx.db, ctx.clock.now());
     // Another attempt paused between this one's claim and its result: simulate by pausing inside saveCall.
-    ctx.core = scriptedCore(async () => {
-      await pauseDelivery(ctx.db, ctx.clock.now(), 'other');
-      return { kind: 'auth', httpStatus: 401 };
-    });
+    setTestCore(
+      ctx,
+      scriptedCore(async () => {
+        await pauseDelivery(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), 'other');
+        return { kind: 'auth', httpStatus: 401 };
+      }),
+    );
     expect(await attemptDelivery(ctx, id)).toBe('queued');
     expect(ctx.alerts.alerts).toEqual([]);
   });
@@ -122,7 +133,7 @@ describe('attemptDelivery outcomes (PRD §8.1)', () => {
   it('makes no Core call while paused', async () => {
     const ctx = createTestContext({ core: unusedCore() });
     const id = await insertSubmission(ctx.db, ctx.clock.now());
-    await pauseDelivery(ctx.db, ctx.clock.now(), 'test');
+    await pauseDelivery(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), 'test');
     expect(await attemptDelivery(ctx, id)).toBe('queued');
     expect((await getSubmission(ctx.db, id)).attempts).toBe(0);
   });
@@ -142,14 +153,14 @@ describe('attemptDelivery outcomes (PRD §8.1)', () => {
         expect(await eventsFor(ctx.db, id)).toMatchObject([
           { from_status: 'queued', to_status: 'failed', cause: `not_sent_core_auth_${status}` },
         ]);
-        const state = await getState(ctx.db);
-        expect(state.paused).toBe(true);
+        const state = await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID);
+        expect(state.lifecycle).toBe('paused');
         expect(state.paused_reason).toContain(String(status));
         expect(ctx.alerts.alerts).toMatchObject([{ severity: 'critical', code: ALERT_CODES.deliveryPaused }]);
 
         // Resuming later never sends it: it is no longer queued.
-        ctx.core = scriptedCore(ok());
-        await ctx.db.updateTable('relay_state').set({ paused: false }).where('id', '=', 1).execute();
+        setTestCore(ctx, scriptedCore(ok()));
+        await setTestDepartmentState(ctx.db, { lifecycle: 'active' });
         expect(await attemptDelivery(ctx, id)).toBe('skipped');
         expect(core.calls).toHaveLength(1);
       },
@@ -158,7 +169,7 @@ describe('attemptDelivery outcomes (PRD §8.1)', () => {
     it('paused before the attempt → not_sent, no Core call, no alert of its own', async () => {
       const ctx = createTestContext({ core: unusedCore() });
       const id = await insertSubmission(ctx.db, ctx.clock.now());
-      await pauseDelivery(ctx.db, ctx.clock.now(), 'test');
+      await pauseDelivery(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), 'test');
       expect(await attemptDelivery(ctx, id, { inline: true })).toBe('not_sent');
       const row = await getSubmission(ctx.db, id);
       expect(row).toMatchObject({ status: 'failed', attempts: 0, next_attempt_at: null });
@@ -173,7 +184,7 @@ describe('attemptDelivery outcomes (PRD §8.1)', () => {
       const id = await insertSubmission(ctx.db, ctx.clock.now());
       expect(await failIfPausedInline(ctx, id)).toBe(false);
       expect((await getSubmission(ctx.db, id)).status).toBe('queued');
-      await pauseDelivery(ctx.db, ctx.clock.now(), 'test');
+      await pauseDelivery(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), 'test');
       expect(await failIfPausedInline(ctx, id)).toBe(true);
       expect((await getSubmission(ctx.db, id)).status).toBe('failed');
       expect(await failIfPausedInline(ctx, id)).toBe(false);
@@ -273,7 +284,7 @@ describe('attemptDelivery outcomes (PRD §8.1)', () => {
 
   it('skips a submission that is not queued, or unknown', async () => {
     const { ctx } = setup(scriptedCore(ok()));
-    ctx.core = unusedCore();
+    setTestCore(ctx, unusedCore());
     const id = await insertSubmission(ctx.db, ctx.clock.now(), { status: 'received' });
     expect(await attemptDelivery(ctx, id)).toBe('skipped');
     expect(await attemptDelivery(ctx, 'sos_nope')).toBe('skipped');
@@ -299,11 +310,7 @@ describe('attemptDelivery outcomes (PRD §8.1)', () => {
 describe('field-policy placeholders through delivery', () => {
   it("sends the address placeholder when the policy requires it, and the account's name, never the name placeholder", async () => {
     const { ctx, core } = setup();
-    await ctx.db
-      .updateTable('relay_state')
-      .set({ required_address: true, required_name: true })
-      .where('id', '=', 1)
-      .execute();
+    await setTestDepartmentState(ctx.db, { required_address: true, required_name: true });
     const id = await insertSubmission(ctx.db, ctx.clock.now(), { address: null });
     await attemptDelivery(ctx, id);
     expect(core.calls[0]!.input).toMatchObject({ Address: PLACEHOLDER_ADDRESS, ContactName: 'Ade' });
@@ -333,7 +340,7 @@ describe('demo submissions (PRD §6.3, AC11)', () => {
   });
   it('are delivered even while paused, still without Core', async () => {
     const ctx = createTestContext({ core: unusedCore() });
-    await pauseDelivery(ctx.db, ctx.clock.now(), 'test');
+    await pauseDelivery(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), 'test');
     const id = await insertSubmission(ctx.db, ctx.clock.now(), { is_demo: true, intake_code: 'DEMO-DEPT' });
     expect(await attemptDelivery(ctx, id)).toBe('received');
   });

@@ -1,10 +1,10 @@
-/** Shared by the status poller and its unit poll step: how a Core read fails safely and pauses. */
+/** Core request handling shared by the pollers and recording worker. */
 import { ALERT_CODES } from '../alerts.js';
 import type { AppContext } from '../context.js';
 import type { CoreResult } from '../core/types.js';
+import { pauseDelivery } from '../departments/state.js';
 import { safeError } from '../errors.js';
 import { METRICS } from '../metrics.js';
-import { pauseDelivery } from '../state.js';
 
 /** The client is not supposed to throw; if it does, treat it as a transient failure. */
 export async function safely<T>(ctx: AppContext, fn: () => Promise<CoreResult<T>>): Promise<CoreResult<T>> {
@@ -17,15 +17,19 @@ export async function safely<T>(ctx: AppContext, fn: () => Promise<CoreResult<T>
 }
 
 /** PRD §8.4: pause, and raise the critical alert only if this call is the one that paused. */
-export async function pauseForAuth(ctx: AppContext, reason: string): Promise<void> {
-  const flipped = await pauseDelivery(ctx.db, ctx.clock.now(), reason);
-  ctx.log.error({ reason, flipped }, 'Core refused the API key; delivery paused');
+export async function pauseForAuth(ctx: AppContext, departmentId: string, reason: string): Promise<void> {
+  const flipped = await pauseDelivery(ctx.db, departmentId, ctx.clock.now(), reason);
+  ctx.log.error(
+    { department: departmentId, reason, flipped },
+    'Core refused the API key; delivery to the department paused',
+  );
   if (flipped) {
-    ctx.metrics.set(METRICS.paused, 1);
+    ctx.metrics.set(METRICS.paused, 1, { department: departmentId });
     await ctx.alerts.raise({
       severity: 'critical',
       code: ALERT_CODES.deliveryPaused,
-      message: `SOS delivery paused: ${reason}`,
+      department: departmentId,
+      message: `SOS delivery to department ${departmentId} paused: ${reason}`,
     });
   }
 }

@@ -35,8 +35,8 @@ describe('migration 006: live SOS schema', () => {
     expect(c.nature_label).toEqual({ type: 'text', nullable: false });
   });
 
-  it('relay_state: units_next_poll_at', async () => {
-    expect((await columns('relay_state')).units_next_poll_at).toEqual({
+  it('department_state: units_next_poll_at', async () => {
+    expect((await columns('department_state')).units_next_poll_at).toEqual({
       type: 'timestamp with time zone',
       nullable: true,
     });

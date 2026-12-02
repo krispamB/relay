@@ -4,6 +4,7 @@ import { ALERT_CODES } from '../../src/alerts.js';
 import { HOUR, MINUTE, SECOND } from '../../src/clock.js';
 import type { CoreClient } from '../../src/core/types.js';
 import { attemptDelivery } from '../../src/delivery/deliver.js';
+import { getDepartmentState, pauseDelivery } from '../../src/departments/state.js';
 import {
   CLOSED_INTERVAL_MS,
   createStatusPoller,
@@ -13,9 +14,16 @@ import {
   runStatusPollerPass,
   STATUS_WINDOW_MS,
 } from '../../src/jobs/statusPoller.js';
-import { getState, pauseDelivery } from '../../src/state.js';
 import { eventsFor, getSubmission } from '../delivery/fixtures.js';
-import { closeTestDb, createTestContext, DEMO_INTAKE_CODE, resetDb, unusedCore } from '../helpers/context.js';
+import {
+  closeTestDb,
+  createTestContext,
+  DEMO_INTAKE_CODE,
+  resetDb,
+  setTestCore,
+  TEST_DEPARTMENT_ID,
+  unusedCore,
+} from '../helpers/context.js';
 import { deliverToMock, insertSubmissionOn, insertUser, mockContext, strikesFor } from './fixtures.js';
 
 let mock: RunningMockCore;
@@ -393,7 +401,7 @@ describe('status poller: the 24-hour window', () => {
   it('the forced close also runs while delivery is paused', async () => {
     const ctx = mockContext(mock);
     const s = await deliverToMock(ctx);
-    await pauseDelivery(ctx.db, ctx.clock.now(), 'test');
+    await pauseDelivery(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), 'test');
     ctx.clock.advance(STATUS_WINDOW_MS);
     await runStatusPollerPass(ctx);
     expect(await status(ctx, s.id)).toBe('closed');
@@ -408,7 +416,7 @@ describe('status poller: pause and Core failures (PRD §8.4, integration.md §5.
     mock.control.setCallState(b.callId, 0);
     ctx.clock.advance(RECEIVED_INTERVAL_MS);
     await runStatusPollerPass(ctx);
-    await pauseDelivery(ctx.db, ctx.clock.now(), 'test');
+    await pauseDelivery(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), 'test');
     mock.control.setCallState(a.callId, 1);
     mock.control.clearRequests();
     for (let i = 0; i < 12; i++) {
@@ -425,8 +433,8 @@ describe('status poller: pause and Core failures (PRD §8.4, integration.md §5.
     mock.control.injectFault('Calls/GetPendingCalls', { status: 401 });
     ctx.clock.advance(RECEIVED_INTERVAL_MS);
     await runStatusPollerPass(ctx);
-    const state = await getState(ctx.db);
-    expect(state.paused).toBe(true);
+    const state = await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID);
+    expect(state.lifecycle).toBe('paused');
     expect(state.paused_reason).toContain('GetPendingCalls');
     expect(ctx.alerts.alerts).toMatchObject([{ severity: 'critical', code: ALERT_CODES.deliveryPaused }]);
 
@@ -452,7 +460,7 @@ describe('status poller: pause and Core failures (PRD §8.4, integration.md §5.
 
     ctx.clock.advance(DISPATCHED_INTERVAL_MS);
     await runStatusPollerPass(ctx);
-    expect((await getState(ctx.db)).paused).toBe(false);
+    expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).lifecycle).toBe('active');
     expect(count('Calls/GetNewCallFieldPolicy')).toBe(1);
     expect(ctx.alerts.alerts).toEqual([]);
     // The refused call is skipped; the pass carries on with the next one.
@@ -478,8 +486,8 @@ describe('status poller: pause and Core failures (PRD §8.4, integration.md §5.
 
     ctx.clock.advance(DISPATCHED_INTERVAL_MS);
     await runStatusPollerPass(ctx);
-    const state = await getState(ctx.db);
-    expect(state.paused).toBe(true);
+    const state = await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID);
+    expect(state.lifecycle).toBe('paused');
     expect(state.paused_reason).toContain('GetCall');
     // One GetCall, one confirmation, then nothing more.
     expect(mock.control.requests().map((r) => r.endpoint)).toEqual([
@@ -507,7 +515,7 @@ describe('status poller: pause and Core failures (PRD §8.4, integration.md §5.
     expect(mock.control.pendingFaults()).toBe(0);
     expect(await status(ctx, r.id)).toBe('received');
     expect(await status(ctx, d.id)).toBe('dispatched');
-    expect((await getState(ctx.db)).paused).toBe(false);
+    expect((await getDepartmentState(ctx.db, TEST_DEPARTMENT_ID)).lifecycle).toBe('active');
     expect(ctx.alerts.alerts).toEqual([]);
 
     // A pass in between does not retry early.
@@ -616,7 +624,7 @@ describe('status poller: demo submissions (PRD §6.3, AC11)', () => {
   it('keeps moving while delivery is paused', async () => {
     const ctx = createTestContext({ core: unusedCore() });
     const id = await insertDemo(ctx);
-    await pauseDelivery(ctx.db, ctx.clock.now(), 'test');
+    await pauseDelivery(ctx.db, TEST_DEPARTMENT_ID, ctx.clock.now(), 'test');
     ctx.clock.advanceSeconds(30);
     await runStatusPollerPass(ctx);
     expect(await status(ctx, id)).toBe('dispatched');
@@ -673,12 +681,12 @@ describe('status poller: robustness', () => {
     const ctx = mockContext(mock);
     const r = await deliverToMock(ctx);
     const throwing: CoreClient = {
-      ...ctx.core,
+      ...ctx.departments.get(TEST_DEPARTMENT_ID)!.core,
       getPendingCalls: async () => {
         throw new Error('boom');
       },
     };
-    ctx.core = throwing;
+    setTestCore(ctx, throwing);
     ctx.clock.advance(RECEIVED_INTERVAL_MS);
     await expect(runStatusPollerPass(ctx)).resolves.toBeUndefined();
     expect(await status(ctx, r.id)).toBe('received');

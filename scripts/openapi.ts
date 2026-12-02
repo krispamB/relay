@@ -9,19 +9,21 @@
 import { NoopAlerter } from '../src/alerts.js';
 import { buildPublicApp } from '../src/app.js';
 import { systemClock } from '../src/clock.js';
-import { type Config, DEFAULT_LIMITS, DEFAULT_SOS_NATURE_TEXT } from '../src/config.js';
+import {
+  type Config,
+  DEFAULT_FALLBACK_EMERGENCY_PHONE,
+  DEFAULT_LIMITS,
+  DEFAULT_MAX_MARGIN_M,
+  DEFAULT_SOS_NATURE_TEXT,
+} from '../src/config.js';
 import type { AppContext } from '../src/context.js';
-import type { CoreClient } from '../src/core/types.js';
 import { createDb } from '../src/db/index.js';
+import { DepartmentRegistry } from '../src/departments/registry.js';
 import { Intakes } from '../src/intakes.js';
 import { silentLogger } from '../src/logger.js';
 import { NoopMetrics } from '../src/metrics.js';
 
 export const OPENAPI_FILE = new URL('../docs/openapi.json', import.meta.url);
-
-const notUsed = (what: string) => async (): Promise<never> => {
-  throw new Error(`${what} is not available while rendering the OpenAPI document`);
-};
 
 function standInConfig(): Config {
   return {
@@ -33,13 +35,10 @@ function standInConfig(): Config {
     runJobs: false,
     logLevel: 'silent',
     clientIpHeader: undefined,
-    resgrid: {
-      apiBase: 'http://127.0.0.1:1',
-      apiKey: 'unused',
-      apiKeyExpiresOn: '2099-01-01',
-      callTypeName: 'unused',
-      priorityId: 0,
-    },
+    departmentsFile: 'unused',
+    maxMarginM: DEFAULT_MAX_MARGIN_M,
+    coreHostMaxInFlight: 4,
+    fallbackEmergencyPhone: DEFAULT_FALLBACK_EMERGENCY_PHONE,
     intakesFile: undefined,
     intakesJson: '[]',
     phoneHashSecret: 'unused',
@@ -61,23 +60,13 @@ export async function renderOpenApi(): Promise<string> {
   const config = standInConfig();
   // A pool connects lazily; this one is never queried.
   const db = createDb(config.databaseUrl, 1);
-  const core: CoreClient = {
-    saveCall: notUsed('Core'),
-    getCall: notUsed('Core'),
-    getPendingCalls: notUsed('Core'),
-    getCallTypes: notUsed('Core'),
-    getCallPriorities: notUsed('Core'),
-    getFieldPolicy: notUsed('Core'),
-    saveCallFile: notUsed('Core'),
-    getAllUnitStatuses: notUsed('Core'),
-  };
   const ctx: AppContext = {
     config,
     db,
     clock: systemClock,
     log: silentLogger(),
     intakes: new Intakes([]),
-    core,
+    departments: new DepartmentRegistry([]),
     alerts: new NoopAlerter(),
     metrics: new NoopMetrics(),
   };

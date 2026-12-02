@@ -270,9 +270,13 @@ user's name.
 
 **Headers:** `Authorization: Bearer <accessToken>`
 
+`user.demo` is a boolean that only this endpoint returns. `true` means the operator has made this a
+demo account: no SOS from it reaches a dispatcher. The app then has the obligations in
+[`app-api-contract.md` §10](app-api-contract.md#10-demo-accounts). No endpoint in this document sets it.
+
 | Status | Body / `code` |
 |---|---|
-| 200 | `{ "user": { …same shape as sign-up… } }` |
+| 200 | `{ "user": { …same shape as sign-up…, "demo": false } }` |
 | 401 `token_expired` | The access token has expired. The app refreshes and retries. |
 | 401 `invalid_token` | The access token is missing, malformed or forged. The app ends the session. |
 | 401 `session_revoked` | The session's family has been revoked. The app ends the session. |

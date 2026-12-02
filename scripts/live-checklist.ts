@@ -4,7 +4,9 @@
  *
  *   npm run live-checklist -- --yes-create-test-calls [--no-interactive]
  *
- * The four RESGRID_* variables come from the shell or from `.env` in the working directory.
+ * Core settings come from a department definition (departments.json, or DEPARTMENTS_FILE): its base
+ * URL, call type and priority, and its API key from the env var the definition names (apiKeyEnv),
+ * read from the shell or from `.env` in the working directory.
  *
  * THIS CREATES REAL PENDING CALLS in the department the key belongs to. Core's API gives the relay
  * no way to delete a call, so every call created here must be closed or deleted by hand afterwards.
@@ -15,20 +17,21 @@ import { createInterface } from 'node:readline/promises';
 import { parseEnv } from 'node:util';
 import { request } from 'undici';
 import { createCoreClient } from '../src/core/client.js';
+import { type DepartmentDefinition, loadDepartmentsFile } from '../src/departments/definitions.js';
 import { silentLogger } from '../src/logger.js';
 import { NoopMetrics } from '../src/metrics.js';
 
 const PREFIX = '[RELAY CHECKLIST]';
-const USAGE = `Usage: npm run live-checklist -- --yes-create-test-calls [--no-interactive]
+const USAGE = `Usage: npm run live-checklist -- --yes-create-test-calls [--department <id>] [--no-interactive]
 
-Environment (all required; from the shell, or from .env in the working directory, the shell winning):
-  RESGRID_API_BASE        e.g. https://api.resgrid.example (no /api/v4)
-  RESGRID_API_KEY         the relay's key (scopes calls.create, calls.read, calls.update, units.read, reference.read)
-  RESGRID_CALL_TYPE_NAME  the call type name the relay will use
-  RESGRID_PRIORITY_ID     the call priority id the relay will use (integer)
+The department definition gives Core's base URL, the call type name and the priority id
+(departments.json, or the file DEPARTMENTS_FILE names). Its API key comes from the env var the
+definition names in apiKeyEnv (scopes calls.create, calls.read, calls.update, units.read,
+reference.read), from the shell or from .env in the working directory, the shell winning.
 
 Flags:
   --yes-create-test-calls  required: you accept that real pending calls are created
+  --department <id>        the department to check; may be left out when only one is defined
   --no-interactive         do not wait for a human; manual items are printed and skipped
   --help                   this text
 `;
@@ -37,10 +40,16 @@ Flags:
 // Arguments and environment
 // ---------------------------------------------------------------------------------------------
 
-const args = new Set(process.argv.slice(2));
+const args = new Set<string>();
+let departmentArg: string | undefined;
 const known = new Set(['--yes-create-test-calls', '--no-interactive', '--help']);
-for (const a of args) {
-  if (!known.has(a)) {
+for (let i = 2; i < process.argv.length; i++) {
+  const a = process.argv[i]!;
+  if (a === '--department' && process.argv[i + 1] !== undefined) {
+    departmentArg = process.argv[++i];
+  } else if (known.has(a)) {
+    args.add(a);
+  } else {
     console.error(`Unknown argument ${a}\n\n${USAGE}`);
     process.exit(2);
   }
@@ -67,34 +76,43 @@ function loadDotEnv(path: string): void {
   if (loaded.length > 0) console.log(`Read ${loaded.join(', ')} from ${path}.`);
 }
 
+const departmentsFile = process.env.DEPARTMENTS_FILE ?? 'departments.json';
+let department: DepartmentDefinition;
+try {
+  const all = loadDepartmentsFile(departmentsFile);
+  const chosen = departmentArg
+    ? all.find((d) => d.id === departmentArg)
+    : all.length === 1
+      ? all[0]
+      : undefined;
+  if (!chosen) {
+    const why = departmentArg
+      ? `No department "${departmentArg}"`
+      : 'More than one department is defined: pass --department <id>';
+    console.error(`${why} (${departmentsFile} defines ${all.map((d) => d.id).join(', ')}).\n\n${USAGE}`);
+    process.exit(2);
+  }
+  department = chosen;
+} catch (err) {
+  console.error(`${(err as Error).message}\n\n${USAGE}`);
+  process.exit(2);
+}
+const KEY_ENV = department.apiKeyEnv;
 const env = {
-  base: (process.env.RESGRID_API_BASE ?? '').trim().replace(/\/+$/, ''),
-  key: (process.env.RESGRID_API_KEY ?? '').trim(),
-  typeName: process.env.RESGRID_CALL_TYPE_NAME ?? '',
-  priorityRaw: (process.env.RESGRID_PRIORITY_ID ?? '').trim(),
+  base: department.coreBaseUrl,
+  key: (process.env[KEY_ENV] ?? '').trim(),
+  typeName: department.callTypeName,
 };
-const missing = [
-  ['RESGRID_API_BASE', env.base],
-  ['RESGRID_API_KEY', env.key],
-  ['RESGRID_CALL_TYPE_NAME', env.typeName],
-  ['RESGRID_PRIORITY_ID', env.priorityRaw],
-]
-  .filter(([, v]) => v === '')
-  .map(([k]) => k);
-if (missing.length > 0) {
-  console.error(`Missing environment: ${missing.join(', ')}\n\n${USAGE}`);
+if (env.key === '') {
+  console.error(`Missing environment: ${KEY_ENV} (the API key of department "${department.id}")\n\n${USAGE}`);
   process.exit(2);
 }
-if (!/^\d+$/.test(env.priorityRaw)) {
-  console.error('RESGRID_PRIORITY_ID must be an integer.');
-  process.exit(2);
-}
-const PRIORITY = Number(env.priorityRaw);
+const PRIORITY = department.priorityId;
 
 console.log(`
 ==================================================================================
  WARNING: THIS SCRIPT CREATES REAL PENDING CALLS
- Target: ${env.base}
+ Target: ${env.base} (department "${department.id}")
  Every call is named "${PREFIX} ...". Pending calls notify nobody, but they appear in
  the department's Pending Calls list. Core's API offers the relay no way to delete
  them: you must close or delete each one by hand. Use a TEST department only.
@@ -341,7 +359,7 @@ async function check0(): Promise<boolean> {
       '0',
       'Reference data and field policy readable (relay startup checks)',
       'FAIL',
-      `Core is unreachable or answering errors: ${types.reason}. Check RESGRID_API_BASE.`,
+      `Core is unreachable or answering errors: ${types.reason}. Check coreBaseUrl in ${departmentsFile}.`,
     );
     return false;
   }
@@ -651,7 +669,7 @@ async function check8(): Promise<void> {
       title: `${title} (State 8 verified automatically; dispatch and close are manual)`,
       steps: [
         `In Resgrid, dispatch call ${id} ("${PREFIX} basic ${runId}") from Pending Calls.`,
-        `Run: curl -s -H "X-Resgrid-ApiKey: $RESGRID_API_KEY" "$RESGRID_API_BASE/api/v4/Calls/GetCall?callId=${id}"`,
+        `Run: curl -s -H "X-Resgrid-ApiKey: $${KEY_ENV}" "${env.base}/api/v4/Calls/GetCall?callId=${id}"`,
         'Then close the call and run the same GetCall again.',
       ],
       expect: 'State 0 after dispatch, then a State from 1 to 7 after close.',
@@ -722,7 +740,7 @@ async function check11(): Promise<void> {
     title,
     steps: [
       'In Resgrid create a second, throwaway API key with scopes calls.read and reference.read only (no calls.create).',
-      'Re-run in interactive mode and paste it when asked, or run: curl -i -X POST -H "X-Resgrid-ApiKey: <that key>" -H "Content-Type: application/json" -d \'{"IsPending":true,"Priority":<id>,"Name":"[RELAY CHECKLIST] no scope","Nature":"x"}\' "$RESGRID_API_BASE/api/v4/Calls/SaveCall"',
+      `Re-run in interactive mode and paste it when asked, or run: curl -i -X POST -H "X-Resgrid-ApiKey: <that key>" -H "Content-Type: application/json" -d '{"IsPending":true,"Priority":<id>,"Name":"[RELAY CHECKLIST] no scope","Nature":"x"}' "${env.base}/api/v4/Calls/SaveCall"`,
       'Revoke the throwaway key afterwards.',
     ],
     expect: 'HTTP 403.',
@@ -755,7 +773,7 @@ async function check12(): Promise<void> {
     title,
     steps: [
       "In Resgrid set the key's IP allowlist to the relay's static egress IP(s) only.",
-      'From a machine NOT on that list (a laptop on another network), with the same key exported as RESGRID_API_KEY, run: curl -i -H "X-Resgrid-ApiKey: $RESGRID_API_KEY" "$RESGRID_API_BASE/api/v4/Calls/GetNewCallFieldPolicy"',
+      `From a machine NOT on that list (a laptop on another network), with the same key exported as ${KEY_ENV}, run: curl -i -H "X-Resgrid-ApiKey: $${KEY_ENV}" "${env.base}/api/v4/Calls/GetNewCallFieldPolicy"`,
       'From the allowed address, run the same command.',
       'Keys change in up to 60 seconds, so wait a minute after editing the allowlist.',
     ],
@@ -823,7 +841,7 @@ async function check14a(): Promise<void> {
     title,
     steps: [
       'In Resgrid delete one of the test calls (or create a call and delete it).',
-      'Run: curl -s -H "X-Resgrid-ApiKey: $RESGRID_API_KEY" "$RESGRID_API_BASE/api/v4/Calls/GetCall?callId=<id>"',
+      `Run: curl -s -H "X-Resgrid-ApiKey: $${KEY_ENV}" "${env.base}/api/v4/Calls/GetCall?callId=<id>"`,
       'Record the HTTP status, Status, and Data.State. Put the finding in PRD risk R4.',
     ],
     expect: 'Either Status "not_found" or the last State. Both map to a sensible relay status.',
@@ -980,7 +998,7 @@ async function check15(): Promise<void> {
   // 4. A closed call. Closing needs the Resgrid UI (the key has no calls.close).
   const closedSteps = [
     `In Resgrid, dispatch call ${id} ("${PREFIX} attach ${runId}") if needed, then CLOSE it (any close type).`,
-    `Try to attach a file to it: curl -s -XPOST -H "X-Resgrid-ApiKey: $RESGRID_API_KEY" -H 'Content-Type: application/json' -d '{"CallId":"${id}","UserId":"00000000-0000-0000-0000-000000000000","Type":1,"Name":"x.m4a","Data":"AAAA"}' "$RESGRID_API_BASE/api/v4/CallFiles/SaveCallFile"`,
+    `Try to attach a file to it: curl -s -XPOST -H "X-Resgrid-ApiKey: $${KEY_ENV}" -H 'Content-Type: application/json' -d '{"CallId":"${id}","UserId":"00000000-0000-0000-0000-000000000000","Type":1,"Name":"x.m4a","Data":"AAAA"}' "${env.base}/api/v4/CallFiles/SaveCallFile"`,
     'Record the HTTP status and body. The client reads HTTP 200 with Status "not_found", or HTTP 400, as call_closed.',
   ];
   if (!interactive) {

@@ -3,15 +3,16 @@
  *
  * Steps 1 and 2 (the user's access token, the user block) run in onRequest, before the body is parsed
  * or validated, so a bad token is a 401 whatever the body. Step 3 is Fastify's schema validation plus
- * `validateStatic`. The attestation step of the PRD is gone (plan D2). Checks that depend on the
- * intake, the clock or the field policy run after the replay and open-SOS checks, so a retry of an
- * accepted SOS always gets its receipt back.
+ * `validateStatic`. The attestation step of the PRD is gone (plan D2). Freshness and routing run
+ * after the replay and open-SOS checks, so a retry can get its receipt after the fix has aged out
+ * or coverage has changed.
  *
  * One tap (plan D6): the name and the callback number are the account's, the nature is
  * SOS_NATURE_TEXT. Idempotency, the one-open rule and the per-user limit are per user.
  *
  * Logs name a submission by receiptId and reference only. The body is never logged.
  */
+
 import { performance } from 'node:perf_hooks';
 import type { FastifyBaseLogger, FastifyReply, FastifyRequest } from 'fastify';
 import { isBlocked } from '../abuse/blocks.js';
@@ -22,6 +23,8 @@ import type { AppContext } from '../context.js';
 import { phoneHash } from '../crypto.js';
 import type { Submission, SubmissionStatus } from '../db/types.js';
 import { attemptDelivery, type DeliveryOutcome, failIfPausedInline } from '../delivery/deliver.js';
+import { departmentField } from '../departments/registry.js';
+import { createRoutingConfig } from '../departments/route.js';
 import { ApiError, errors } from '../errors.js';
 import { METRICS } from '../metrics.js';
 import { inlineTimeoutMs, sosBudget } from '../sos/budget.js';
@@ -36,16 +39,18 @@ import {
 import { httpStatusFor, openSubmissionError, receiptFor } from '../sos/receipt.js';
 import { SosBody, SosHeaders, SosResponses } from '../sos/schemas.js';
 import { validateContent, validateStatic } from '../sos/validate.js';
-import { getState } from '../state.js';
 
 /** Retry-After for a 503 while the intake is unavailable: the app does not auto-retry anyway. */
 export const UNAVAILABLE_RETRY_AFTER_S = 60;
+
+/** Intake code stored on a real SOS when no real intake is configured (submissions.intake_code is required). */
+const REAL_INTAKE_FALLBACK_CODE = 'real';
 
 interface RequestState {
   /** Monotonic start, for the time budget and the latency histogram. */
   startedAt: number;
   caller?: Caller;
-  /** Set once the intake is known; demo requests stay out of operational metrics (PRD §6.3). */
+  /** Set once the caller is known; demo requests stay out of operational metrics (PRD §6.3). */
   demo: boolean;
 }
 
@@ -71,6 +76,11 @@ function safeErr(err: unknown): { errName?: string; errCode?: string } {
 
 export async function sosRoutes(app: PublicApp, ctx: AppContext): Promise<void> {
   const keys = deriveAuthKeys(ctx.config.auth.tokenSecret);
+  const routing = createRoutingConfig(
+    ctx.departments.all.map((d) => d.definition),
+    ctx.config.maxMarginM,
+    ctx.departments.referenceLayerHash,
+  );
 
   app.post(
     '/v1/sos',
@@ -78,10 +88,11 @@ export async function sosRoutes(app: PublicApp, ctx: AppContext): Promise<void> 
       schema: {
         summary: 'Send an SOS',
         description:
-          'One tap: the body names the intake and where the caller is; the name and callback number are the ' +
-          "account's. Order of checks: access token (401), user block (403), headers and body (400), " +
-          'intake (404/410), replay of the same Idempotency-Key (201/202), open SOS (409), phone block (403), ' +
-          'rate limits (429, or 503 for the whole-intake breaker), availability (503), then persist and deliver. ' +
+          'The relay routes a real SOS by location. The name and callback number come from the account. ' +
+          "A demo account's SOS (`demo` on GET /v1/me) always goes to the demo intake: no routing, never sent to dispatch. " +
+          'Order of checks: access token (401), user block (403), headers and body (400), demo intake (410), ' +
+          'replay (201/202), open SOS (409), usable location (400), phone block (403), coverage (422), ' +
+          'rate limits (429, or 503 for the breaker), department availability (503), then persist and deliver. ' +
           "A 503 can also come after the SOS was saved, when Core refuses the relay's API key or delivery is paused " +
           'before the inline attempt: the SOS is then marked failed, will never be delivered, and a replay of the same ' +
           'Idempotency-Key returns 201 `failed`.',
@@ -95,6 +106,7 @@ export async function sosRoutes(app: PublicApp, ctx: AppContext): Promise<void> 
         const st = stateOf(req);
         // Step 1.
         const caller = await requireCaller(ctx, keys, req);
+        st.demo = caller.demo;
         // Step 2.
         if (await isBlocked(ctx.db, 'user', caller.userId, ctx.clock.now())) {
           req.log.info({ userId: caller.userId }, 'SOS refused: user blocked');
@@ -131,29 +143,25 @@ export async function sosRoutes(app: PublicApp, ctx: AppContext): Promise<void> 
     // onRequest always sets it or throws.
     if (!caller) throw new Error('SOS handler reached without a caller');
 
-    // Step 3 (the schema part already ran).
-    const sos = validateStatic(body);
+    // The account alone selects demo mode; body.intakeCode is ignored (PRD §18.8).
+    const { demo } = caller;
 
-    // Step 5 (step 4, attestation, is gone).
-    const intake = ctx.intakes.get(sos.intakeCode);
-    if (!intake) throw errors.notFound();
-    if (!intake.enabled) throw errors.gone();
-    st.demo = intake.demo;
+    // Step 3 (the schema part already ran).
+    const sos = validateStatic(body, demo);
+
+    // Step 5. Without a usable demo intake a demo SOS is refused, never routed.
+    const demoIntake = demo ? ctx.intakes.demo : undefined;
+    if (demo && !demoIntake?.enabled) throw errors.gone();
 
     // Step 6: a replay sends nothing and answers with the current state.
     const prior = await findByIdempotencyKey(ctx.db, caller.userId, idempotencyKey);
-    if (prior) return sendReplay(req.log, reply, prior, st.demo);
+    if (prior) return sendReplay(req.log, reply, prior);
 
     // Step 7.
-    const open = await findOpenSubmission(ctx.db, caller.userId, intake.demo);
+    const open = await findOpenSubmission(ctx.db, caller.userId, demo);
     if (open) throw conflict(req.log, open, st.demo);
 
-    // The checks that depend on the intake, the clock and the field policy.
-    const state = await getState(ctx.db);
-    const content = validateContent(sos, ctx.clock.now(), {
-      // The demo intake never reaches Core, so Core's field policy does not apply to it (PRD §7.1).
-      requiredLocation: intake.demo ? false : state.required_location,
-    });
+    const content = validateContent(sos, ctx.clock.now(), demo);
 
     // Step 8.
     const ph = phoneHash(ctx.config.phoneHashSecret, caller.phone);
@@ -163,12 +171,20 @@ export async function sosRoutes(app: PublicApp, ctx: AppContext): Promise<void> 
     }
 
     // Steps 9, 10, 11 (with 6 and 7 repeated under the intake lock).
+    // A real SOS is stored under the real intake's code (kept for old clients); its breaker counts per
+    // routed department (src/sos/limits.ts).
     const outcome = await persistSubmission(ctx, {
       userId: caller.userId,
       phone: caller.phone,
       phoneHash: ph,
       idempotencyKey,
-      intake,
+      intake: demoIntake
+        ? { code: demoIntake.code, demo: true }
+        : {
+            code: ctx.intakes.all.find((i) => !i.demo)?.code ?? REAL_INTAKE_FALLBACK_CODE,
+            demo: false,
+            routing,
+          },
       content,
       natureLabel: ctx.config.sosNatureText,
       ip: clientIp(req, ctx.config.clientIpHeader),
@@ -176,13 +192,23 @@ export async function sosRoutes(app: PublicApp, ctx: AppContext): Promise<void> 
 
     switch (outcome.kind) {
       case 'replay':
-        return sendReplay(req.log, reply, outcome.row, st.demo);
+        return sendReplay(req.log, reply, outcome.row);
       case 'open':
         throw conflict(req.log, outcome.row, st.demo);
+      case 'out_of_coverage':
+        ctx.metrics.inc(METRICS.outOfCoverage, { grid3_state: outcome.grid3State });
+        throw errors.outOfCoverage(ctx.config.fallbackEmergencyPhone);
       case 'limited': {
         const { rule, retryAfterSeconds } = outcome.hit;
         req.log.warn({ rule, demo: st.demo, retryAfterSeconds }, 'SOS refused: rate limit');
-        if (!st.demo) ctx.metrics.inc(METRICS.rateLimited, { rule });
+        if (!st.demo) {
+          ctx.metrics.inc(METRICS.rateLimited, {
+            rule,
+            ...(rule === 'intake_breaker' && outcome.departmentId
+              ? { department: outcome.departmentId }
+              : {}),
+          });
+        }
         if (rule !== 'intake_breaker') throw errors.rateLimited(retryAfterSeconds);
         if (!st.demo) {
           const { intakeBreakerCount, intakeBreakerWindowS } = ctx.config.limits;
@@ -191,14 +217,18 @@ export async function sosRoutes(app: PublicApp, ctx: AppContext): Promise<void> 
             .raise({
               severity: 'critical',
               code: ALERT_CODES.intakeBreaker,
-              message: `Whole-intake breaker tripped: ${intakeBreakerCount} SOS in ${intakeBreakerWindowS} s; new SOS are refused with 503`,
+              department: outcome.departmentId ?? undefined,
+              message: `Burst breaker tripped for department ${outcome.departmentId}: ${intakeBreakerCount} SOS in ${intakeBreakerWindowS} s; its new SOS are refused with 503`,
             })
             .catch(() => {});
         }
         throw errors.unavailable(retryAfterSeconds, 'intake_busy');
       }
       case 'unavailable':
-        req.log.warn({ reason: outcome.reason }, 'SOS refused: intake unavailable');
+        req.log.warn(
+          { department: outcome.departmentId, reason: outcome.reason },
+          'SOS refused: department unavailable',
+        );
         throw errors.unavailable(UNAVAILABLE_RETRY_AFTER_S);
       case 'created':
         req.log.info(
@@ -209,20 +239,24 @@ export async function sosRoutes(app: PublicApp, ctx: AppContext): Promise<void> 
     }
   }
 
-  function sendReplay(
-    log: FastifyBaseLogger,
-    reply: FastifyReply,
-    row: Submission,
-    demo: boolean,
-  ): FastifyReply {
+  function sendReplay(log: FastifyBaseLogger, reply: FastifyReply, row: Submission): FastifyReply {
+    stateOf(reply.request).demo = row.is_demo;
     log.info({ receiptId: row.id, reference: row.reference, status: row.status }, 'SOS replay');
-    if (!demo) ctx.metrics.inc(METRICS.submissions, { outcome: 'replay' });
+    if (!row.is_demo)
+      ctx.metrics.inc(METRICS.submissions, {
+        outcome: 'replay',
+        ...departmentField(row.department_id),
+      });
     return reply.code(httpStatusFor(row.status)).send(receiptFor(row));
   }
 
   function conflict(log: FastifyBaseLogger, open: Submission, demo: boolean): ApiError {
     log.info({ receiptId: open.id, reference: open.reference }, 'SOS refused: one already open');
-    if (!demo) ctx.metrics.inc(METRICS.submissions, { outcome: 'conflict' });
+    if (!demo)
+      ctx.metrics.inc(METRICS.submissions, {
+        outcome: 'conflict',
+        ...departmentField(open.department_id),
+      });
     return openSubmissionError(open);
   }
 
@@ -269,13 +303,22 @@ export async function sosRoutes(app: PublicApp, ctx: AppContext): Promise<void> 
         } catch (err) {
           req.log.error({ ...ids, ...safeErr(err) }, 'could not re-read submission; answering queued');
         }
-        if (status === 'queued' && !st.demo) ctx.metrics.inc(METRICS.submissions, { outcome: 'queued' });
+        if (status === 'queued' && !st.demo)
+          ctx.metrics.inc(METRICS.submissions, {
+            outcome: 'queued',
+            ...departmentField(row.department_id),
+          });
         return reply.code(httpStatusFor(status)).send(receiptFor(row, status));
       }
       case 'queued':
+      case 'busy': // Only a capped (worker) attempt is ever busy; listed for completeness.
       case 'not_attempted':
         await releaseHold(req, row);
-        if (!st.demo) ctx.metrics.inc(METRICS.submissions, { outcome: 'queued' });
+        if (!st.demo)
+          ctx.metrics.inc(METRICS.submissions, {
+            outcome: 'queued',
+            ...departmentField(row.department_id),
+          });
         return reply.code(202).send(receiptFor(row, 'queued'));
     }
   }

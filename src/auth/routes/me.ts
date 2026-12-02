@@ -14,6 +14,11 @@ const User = Type.Object(
     phone: Type.String(),
     phoneVerified: Type.Literal(false, { description: 'Always false in the demo (contract §8).' }),
     createdAt: Type.String({ format: 'date-time' }),
+    demo: Type.Boolean({
+      description:
+        'Operator-set demo account: every SOS goes to the demo intake and no help comes. ' +
+        'The app skips the coverage check and shows a permanent demo banner.',
+    }),
   },
   { additionalProperties: false },
 );
@@ -51,7 +56,7 @@ export async function meRoutes(app: PublicApp, ctx: AppContext): Promise<void> {
       const auth = await requireUser(ctx, keys, req);
       const user = await ctx.db
         .selectFrom('users')
-        .select(['id', 'full_name', 'phone', 'created_at'])
+        .select(['id', 'full_name', 'phone', 'created_at', 'demo'])
         .where('id', '=', auth.userId)
         .executeTakeFirst();
       // The family check already treats a deleted user as session_revoked. This covers a user row
@@ -64,6 +69,7 @@ export async function meRoutes(app: PublicApp, ctx: AppContext): Promise<void> {
           phone: user.phone,
           phoneVerified: false as const,
           createdAt: rfc3339(user.created_at),
+          demo: user.demo,
         },
       };
     },

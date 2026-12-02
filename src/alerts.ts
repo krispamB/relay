@@ -5,6 +5,8 @@ export interface Alert {
   severity: Severity;
   /** Stable machine code, e.g. "delivery_paused". Used for de-duplication. */
   code: string;
+  /** Stable department id when the alert concerns one department. */
+  department?: string;
   /** Human sentence. Must contain no personal data: reference and receipt id only. */
   message: string;
   reference?: string;
@@ -26,6 +28,7 @@ export const ALERT_CODES = {
   submissionFailed: 'submission_failed',
   coreRejected: 'core_rejected_call',
   keyExpiring: 'resgrid_key_expiring',
+  keyExpired: 'resgrid_key_expired',
   unknownCallState: 'unknown_call_state',
   queueBacklog: 'queue_backlog',
   automaticBlock: 'automatic_block',

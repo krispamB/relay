@@ -9,11 +9,13 @@ import type { AppContext } from '../context.js';
 import type { CoreResult } from '../core/types.js';
 import type { Db } from '../db/index.js';
 import type { Submission, SubmissionStatus, SubmissionUpdate } from '../db/types.js';
+import { departmentField } from '../departments/registry.js';
+import { isPaused, pauseDelivery } from '../departments/state.js';
 import { safeError } from '../errors.js';
 import { bumpLiveVersion } from '../live/version.js';
 import { METRICS } from '../metrics.js';
-import { pauseDelivery } from '../state.js';
 import { nextAttemptAt } from './backoff.js';
+import { coreHostKey, tryTakeDeliverySlot } from './caps.js';
 import { buildSaveCallInput } from './mapping.js';
 
 /** PRD §8.1 step 5: a queued submission fails this long after acceptance. */
@@ -24,8 +26,10 @@ export const FIRST_POLL_DELAY_MS = 15 * SECOND;
 /**
  * `not_sent` is for the inline attempt only (AttemptOptions.inline): the submission could not move
  * because delivery is paused, and has been marked failed so that the 503 the caller gets stays true.
+ * `busy` is for the worker only (AttemptOptions.capped): the department or its Core host had no
+ * free slot, so nothing was sent and the row is untouched.
  */
-export type DeliveryOutcome = 'received' | 'failed' | 'queued' | 'skipped' | 'not_sent';
+export type DeliveryOutcome = 'received' | 'failed' | 'queued' | 'skipped' | 'not_sent' | 'busy';
 
 /** Event causes for a submission that was saved but answered 503 (PRD §8.1). */
 export const NOT_SENT_CAUSES = {
@@ -49,6 +53,13 @@ export interface AttemptOptions {
    * instance just retried is not attempted again before its backoff.
    */
   dueOnly?: boolean;
+  /**
+   * Worker use: obey the delivery caps (PRD §18.6, caps.ts). The attempt sends only if it gets its
+   * department's lock and a slot of its Core host; otherwise the outcome is `busy`. Without this
+   * flag (the inline attempt) the caps are taken when free, so the worker yields to the caller's
+   * own request, but the caller's request is never held back by them.
+   */
+  capped?: boolean;
 }
 
 /**
@@ -131,13 +142,13 @@ export async function failIfPausedInline(ctx: AppContext, submissionId: string):
       .forUpdate()
       .skipLocked()
       .executeTakeFirst();
-    if (row?.status !== 'queued' || row.is_demo) return undefined;
+    if (row?.status !== 'queued' || row.is_demo || row.department_id === null) return undefined;
     const state = await trx
-      .selectFrom('relay_state')
-      .select('paused')
-      .where('id', '=', 1)
+      .selectFrom('department_state')
+      .select('lifecycle')
+      .where('department_id', '=', row.department_id)
       .executeTakeFirstOrThrow();
-    if (!state.paused) return undefined;
+    if (!isPaused(state)) return undefined;
     await failNotSentInTrx(trx, row, ctx.clock.now(), NOT_SENT_CAUSES.paused, 'delivery is paused');
     return row;
   });
@@ -152,7 +163,10 @@ function reportNotSent(ctx: AppContext, row: Submission, why: string): void {
     { receiptId: row.id, reference: row.reference },
     `SOS not sent (${why}); marked failed and answered 503`,
   );
-  ctx.metrics.inc(METRICS.submissions, { outcome: 'not_sent' });
+  ctx.metrics.inc(METRICS.submissions, {
+    outcome: 'not_sent',
+    ...departmentField(row.department_id),
+  });
 }
 
 /** Alert and metric for a submission that hit the hard stop. Called after commit. */
@@ -162,10 +176,14 @@ export async function reportExpired(ctx: AppContext, row: Submission): Promise<v
     'submission expired undelivered',
   );
   if (row.is_demo) return;
-  ctx.metrics.inc(METRICS.submissions, { outcome: 'failed' });
+  ctx.metrics.inc(METRICS.submissions, {
+    outcome: 'failed',
+    ...departmentField(row.department_id),
+  });
   await ctx.alerts.raise({
     severity: 'high',
     code: ALERT_CODES.submissionFailed,
+    ...departmentField(row.department_id),
     message: `SOS ${row.reference} was not delivered to Core within 30 minutes and has been marked failed`,
     reference: row.reference,
     receiptId: row.id,
@@ -176,6 +194,7 @@ export async function reportExpired(ctx: AppContext, row: Submission): Promise<v
 /** What the transaction decided; side effects (alerts, pause, metrics) run after commit. */
 type Decision =
   | { kind: 'skipped' }
+  | { kind: 'busy' }
   | { kind: 'paused' }
   | { kind: 'not_sent_paused'; row: Submission }
   | { kind: 'expired'; row: Submission }
@@ -219,16 +238,28 @@ export async function attemptDelivery(
     }
 
     // PRD §8.4: while paused, no Core calls of any kind.
+    const department = row.department_id === null ? undefined : ctx.departments.get(row.department_id);
+    // A removed department keeps its submissions, but they can only be sent to their original Core.
+    if (!department) return { kind: 'skipped' };
     const state = await trx
-      .selectFrom('relay_state')
-      .select(['paused', 'required_address', 'required_name'])
-      .where('id', '=', 1)
+      .selectFrom('department_state')
+      .select(['lifecycle', 'required_address', 'required_name'])
+      .where('department_id', '=', department.id)
       .executeTakeFirstOrThrow();
-    if (state.paused) {
+    if (isPaused(state)) {
       if (!opts.inline) return { kind: 'paused' };
       await failNotSentInTrx(trx, row, claimedAt, NOT_SENT_CAUSES.paused, 'delivery is paused');
       return { kind: 'not_sent_paused', row };
     }
+
+    // PRD §18.6: one call at a time per department, a capped number per Core host.
+    const slot = await tryTakeDeliverySlot(
+      trx,
+      department.id,
+      coreHostKey(department.definition.coreBaseUrl),
+      ctx.config.coreHostMaxInFlight,
+    );
+    if (!slot && opts.capped) return { kind: 'busy' };
 
     // ContactName is the account's name (docs/live-sos-plan.md §3.2). The user row cannot be gone:
     // deleting a user deletes their submissions.
@@ -237,13 +268,14 @@ export async function attemptDelivery(
       .select('full_name')
       .where('id', '=', row.user_id)
       .executeTakeFirst();
-    const input = buildSaveCallInput({ ...row, contact_name: user?.full_name ?? null }, ctx.config.resgrid, {
-      requiredAddress: state.required_address,
-      requiredName: state.required_name,
-    });
+    const input = buildSaveCallInput(
+      { ...row, contact_name: user?.full_name ?? null },
+      department.definition,
+      { requiredAddress: state.required_address, requiredName: state.required_name },
+    );
     let result: CoreResult<{ callId: string }>;
     try {
-      result = await ctx.core.saveCall(
+      result = await department.core.saveCall(
         input,
         row.id,
         opts.timeoutMs === undefined ? undefined : { timeoutMs: opts.timeoutMs },
@@ -320,6 +352,8 @@ export async function attemptDelivery(
   switch (decision.kind) {
     case 'skipped':
       return 'skipped';
+    case 'busy':
+      return 'busy';
     case 'paused':
       return 'queued';
     case 'not_sent_paused':
@@ -349,11 +383,17 @@ async function afterCore(
   const ids = { receiptId: row.id, reference: row.reference };
   switch (result.kind) {
     case 'ok':
-      ctx.metrics.inc(METRICS.submissions, { outcome: 'received' });
+      ctx.metrics.inc(METRICS.submissions, {
+        outcome: 'received',
+        ...departmentField(row.department_id),
+      });
       ctx.log.info({ ...ids, requestId: result.requestId }, 'SOS delivered to Core');
       return 'received';
     case 'rejected': {
-      ctx.metrics.inc(METRICS.submissions, { outcome: 'failed' });
+      ctx.metrics.inc(METRICS.submissions, {
+        outcome: 'failed',
+        ...departmentField(row.department_id),
+      });
       ctx.log.error({ ...ids, httpStatus: result.httpStatus }, 'Core rejected SOS');
       // Only Core's field-policy list goes into the alert text: it names policy keys, never caller data.
       const policy = /^Required call fields are missing: [A-Za-z0-9, ]{0,200}$/.test(result.message)
@@ -362,6 +402,7 @@ async function afterCore(
       await ctx.alerts.raise({
         severity: 'high',
         code: ALERT_CODES.coreRejected,
+        ...departmentField(row.department_id),
         message: `Core rejected SOS ${row.reference} with HTTP ${result.httpStatus}${policy}; it will not be retried`,
         ...ids,
         always: true,
@@ -369,17 +410,24 @@ async function afterCore(
       return 'failed';
     }
     case 'auth': {
-      const flipped = await pauseDelivery(ctx.db, now, `Core returned ${result.httpStatus} on SaveCall`);
+      if (row.department_id === null) throw new Error('Core delivery must have a department');
+      const flipped = await pauseDelivery(
+        ctx.db,
+        row.department_id,
+        now,
+        `Core returned ${result.httpStatus} on SaveCall`,
+      );
       ctx.log.error(
-        { ...ids, httpStatus: result.httpStatus, flipped },
-        'Core refused the API key; delivery paused',
+        { ...ids, department: row.department_id, httpStatus: result.httpStatus, flipped },
+        'Core refused the API key; delivery to the department paused',
       );
       if (flipped) {
-        ctx.metrics.set(METRICS.paused, 1);
+        ctx.metrics.set(METRICS.paused, 1, { department: row.department_id });
         await ctx.alerts.raise({
           severity: 'critical',
           code: ALERT_CODES.deliveryPaused,
-          message: `SOS delivery paused: Core returned ${result.httpStatus} on SaveCall`,
+          department: row.department_id,
+          message: `SOS delivery to department ${row.department_id} paused: Core returned ${result.httpStatus} on SaveCall`,
         });
       }
       if (!inline) return 'queued';

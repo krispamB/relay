@@ -1,10 +1,9 @@
 /**
  * The unit poll step of the status poller (docs/live-sos-plan.md §5.1, D11, D12, D13).
  *
- * Runs only while at least one watched SOS is `dispatched` and `relay_state.units_next_poll_at` has
- * passed. The step is claimed under an advisory lock by moving `units_next_poll_at` forward by
- * UNIT_POLL_INTERVAL_S before Core is called, so two instances never call GetAllUnitStatuses within
- * one interval. One call covers every SOS in the department.
+ * Runs only while at least one watched SOS is `dispatched` and `department_state.units_next_poll_at` has
+ * passed. The department's state row is updated atomically before Core is called, so two instances
+ * never claim the same interval. One call covers every watched, dispatched SOS in the department.
  *
  * For each watched dispatched SOS, in one transaction each, its `submission_units` rows are replaced
  * by the units whose status destination is its call (DestinationType 2, DestinationId = call id),
@@ -15,18 +14,16 @@
  * A 401/403 pauses delivery like the other Core reads (the call takes no id, so it can only mean the
  * key, e.g. a key without `units.read`). Any other failure waits for the next interval.
  */
-import { sql } from 'kysely';
 import { deriveAuthKeys } from '../auth/keys.js';
 import { addMs, HOUR, SECOND } from '../clock.js';
 import type { AppContext } from '../context.js';
 import type { CoreUnitStatus } from '../core/types.js';
 import type { Db } from '../db/index.js';
+import type { Department } from '../departments/registry.js';
 import { unitKey, unitsForCall } from '../live/units.js';
 import { bumpLiveVersion } from '../live/version.js';
 import { pauseForAuth, safely } from './coreRead.js';
 
-/** Serialises the unit-poll claim across instances. */
-const UNITS_CLAIM_LOCK = 0x534f_5302;
 /** Must match the status poller's window: an SOS past it is not polled. */
 const WINDOW_MS = 24 * HOUR;
 
@@ -52,35 +49,29 @@ function unitKeySecret(tokenSecret: string): string {
 }
 
 /** Watched, dispatched, real SOS with a Core call, inside the status window. */
-function watchedDispatched(db: Db, now: Date) {
+function watchedDispatched(db: Db, now: Date, departmentId: string) {
   return db
     .selectFrom('submissions')
     .where('status', '=', 'dispatched')
     .where('is_demo', '=', false)
+    .where('department_id', '=', departmentId)
     .where('core_call_id', 'is not', null)
     .where('live_watch_until', '>', now)
     .where('accepted_at', '>', new Date(now.getTime() - WINDOW_MS));
 }
 
-async function claim(ctx: AppContext): Promise<boolean> {
-  return ctx.db.transaction().execute(async (trx) => {
-    await sql`SELECT pg_advisory_xact_lock(${UNITS_CLAIM_LOCK}::bigint)`.execute(trx);
-    const now = ctx.clock.now();
-    const state = await trx
-      .selectFrom('relay_state')
-      .select('units_next_poll_at')
-      .where('id', '=', 1)
-      .executeTakeFirstOrThrow();
-    if (state.units_next_poll_at !== null && state.units_next_poll_at > now) return false;
-    const any = await watchedDispatched(trx, now).select('id').limit(1).executeTakeFirst();
-    if (!any) return false;
-    await trx
-      .updateTable('relay_state')
-      .set({ units_next_poll_at: addMs(now, ctx.config.unitPollIntervalS * SECOND) })
-      .where('id', '=', 1)
-      .execute();
-    return true;
-  });
+async function claim(ctx: AppContext, departmentId: string): Promise<boolean> {
+  const now = ctx.clock.now();
+  const claimed = await ctx.db
+    .updateTable('department_state')
+    .set({ units_next_poll_at: addMs(now, ctx.config.unitPollIntervalS * SECOND) })
+    .where('department_id', '=', departmentId)
+    .where('lifecycle', '=', 'active')
+    .where((eb) => eb.or([eb('units_next_poll_at', 'is', null), eb('units_next_poll_at', '<=', now)]))
+    .where((eb) => eb.exists(watchedDispatched(ctx.db, now, departmentId).select('id')))
+    .returning('department_id')
+    .executeTakeFirst();
+  return claimed !== undefined;
 }
 
 function toRows(units: CoreUnitStatus[], callId: string, secret: string): UnitRow[] {
@@ -147,14 +138,13 @@ async function applyUnits(ctx: AppContext, submissionId: string, units: CoreUnit
   });
 }
 
-/** One unit poll step. `pass.stop` is set when the key was refused and delivery paused. */
-export async function pollUnits(ctx: AppContext, pass: { stop: boolean }): Promise<void> {
-  if (!(await claim(ctx))) return;
+/** One unit poll step for a department. */
+export async function pollUnits(ctx: AppContext, department: Department): Promise<void> {
+  if (!(await claim(ctx, department.id))) return;
 
-  const res = await safely(ctx, () => ctx.core.getAllUnitStatuses());
+  const res = await safely(ctx, () => department.core.getAllUnitStatuses());
   if (res.kind === 'auth') {
-    await pauseForAuth(ctx, `Core returned ${res.httpStatus} on GetAllUnitStatuses`);
-    pass.stop = true;
+    await pauseForAuth(ctx, department.id, `Core returned ${res.httpStatus} on GetAllUnitStatuses`);
     return;
   }
   if (res.kind !== 'ok') {
@@ -165,7 +155,10 @@ export async function pollUnits(ctx: AppContext, pass: { stop: boolean }): Promi
     return;
   }
 
-  const targets = await watchedDispatched(ctx.db, ctx.clock.now()).select('id').orderBy('id').execute();
+  const targets = await watchedDispatched(ctx.db, ctx.clock.now(), department.id)
+    .select('id')
+    .orderBy('id')
+    .execute();
   let changed = 0;
   for (const { id } of targets) {
     if (await applyUnits(ctx, id, res.data.units)) changed += 1;

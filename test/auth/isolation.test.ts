@@ -9,7 +9,13 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildPublicApp, type PublicApp } from '../../src/app.js';
 import { FakeClock } from '../../src/clock.js';
-import { closeTestDb, createTestContext, markHealthy, resetDb } from '../helpers/context.js';
+import {
+  closeTestDb,
+  createTestContext,
+  markHealthy,
+  resetDb,
+  syncTestDepartments,
+} from '../helpers/context.js';
 import { postSos, sosBody } from '../sos/helpers.js';
 
 const device = {
@@ -27,6 +33,7 @@ beforeEach(() => resetDb());
 
 async function setup() {
   const ctx = createTestContext({ clock: new FakeClock('2026-11-18T12:00:00.000Z') });
+  await syncTestDepartments(ctx);
   await markHealthy(ctx);
   const app = await buildPublicApp(ctx);
   open.push(app);

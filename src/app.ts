@@ -10,12 +10,14 @@ import Fastify, {
   type RawServerDefault,
 } from 'fastify';
 import { sql } from 'kysely';
+import { sanitizeAppVersion } from './appVersion.js';
 import { authPlugin } from './auth/plugin.js';
 import { MINUTE } from './clock.js';
 import type { AppContext } from './context.js';
 import { ApiError, errors, safeError } from './errors.js';
 import type { LiveOptions } from './live/socket.js';
 import { METRICS } from './metrics.js';
+import { coverageRoutes } from './routes/coverage.js';
 import { intakeRoutes } from './routes/intake.js';
 import { liveRoutes } from './routes/live.js';
 import { recordingRoutes } from './routes/recording.js';
@@ -122,7 +124,9 @@ export class WindowLimiter {
   /** Gives back one hit counted in the current window (for a request that turned out not to count). */
   refund(key: string, nowMs: number): void {
     const entry = this.hits.get(key);
-    if (entry && nowMs - entry.windowStart < this.windowMs && entry.count > 0) entry.count -= 1;
+    if (entry && nowMs >= entry.windowStart && nowMs - entry.windowStart < this.windowMs && entry.count > 0) {
+      entry.count -= 1;
+    }
   }
   private sweep(nowMs: number): void {
     for (const [k, v] of this.hits) if (nowMs - v.windowStart >= this.windowMs) this.hits.delete(k);
@@ -161,9 +165,13 @@ export async function buildPublicApp(ctx: AppContext, options: PublicAppOptions 
   });
 
   const ipLimiter = new WindowLimiter(ctx.config.limits.requestsPerIpPerMinute, MINUTE);
-  app.addHook('onRequest', async (req) => {
+  app.addHook('onRequest', async (req, reply) => {
+    // Fastify's own "request completed" line then carries the app version (PRD §18.10).
+    req.log = req.log.child({ appVersion: sanitizeAppVersion(req.headers['x-app-version']) });
+    reply.log = req.log;
     if (req.url === '/healthz') return;
-    const retry = ipLimiter.hit(clientIp(req, ctx.config.clientIpHeader), ctx.clock.now().getTime());
+    const ip = clientIp(req, ctx.config.clientIpHeader);
+    const retry = ipLimiter.hit(ip, ctx.clock.now().getTime());
     if (retry > 0) {
       ctx.metrics.inc(METRICS.rateLimited, { rule: 'requests_per_ip' });
       throw errors.rateLimited(retry);
@@ -187,6 +195,7 @@ export async function buildPublicApp(ctx: AppContext, options: PublicAppOptions 
     uiConfig: { docExpansion: 'list', deepLinking: true },
   });
 
+  await coverageRoutes(app, ctx);
   await intakeRoutes(app, ctx);
   await sosRoutes(app, ctx);
   await statusRoutes(app, ctx);

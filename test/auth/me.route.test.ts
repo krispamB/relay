@@ -93,8 +93,26 @@ describe('GET /v1/me', () => {
         phone: '+2348000000001',
         phoneVerified: false,
         createdAt: '2026-11-18T12:00:00Z',
+        demo: false,
       },
     });
+  });
+
+  it('reports a demo account, as the flag stands now', async () => {
+    const { app, ctx } = await setup();
+    await insertUser('user-1');
+    await insertUser('user-2');
+    const one = await issue(ctx, 'user-1');
+    const two = await issue(ctx, 'user-2');
+    const demoOf = async (token: string) => (await getMe(app, `Bearer ${token}`)).json().user.demo;
+    const flag = (demo: boolean) =>
+      testDb().updateTable('users').set({ demo }).where('id', '=', 'user-1').execute();
+
+    await flag(true);
+    expect(await demoOf(one.session.accessToken)).toBe(true);
+    expect(await demoOf(two.session.accessToken)).toBe(false);
+    await flag(false);
+    expect(await demoOf(one.session.accessToken)).toBe(false);
   });
 
   it('answers token_expired for an access token past its exp, not invalid_token', async () => {
