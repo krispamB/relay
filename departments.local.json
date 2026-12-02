@@ -13,7 +13,7 @@
   {
     "id": "fct",
     "displayName": "Abuja 911",
-    "emergencyPhone": "++2348100443322", 
+    "emergencyPhone": "+2348100443322",
     "coreBaseUrl": "https://api.sentinel.deceema.com",
     "apiKeyEnv": "ABUJA_CORE_API_KEY",
     "apiKeyExpiresOn": "2030-01-01",
